@@ -122,6 +122,12 @@ export function ScamCheckerModal({ isOpen, onClose, onAnalyze }: ScamCheckerModa
             </span>
           </div>
 
+          <p className="px-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            Note: PakChat_PK sirf awami agahi (public awareness) ke liye Pakistan ke sarkari aur
+            official helpline numbers dikhata hai. Call user ke apne network se direct mutaliqa
+            idaray ko jati hai.
+          </p>
+
           {showSensitiveWarning && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />

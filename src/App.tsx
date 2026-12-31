@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { BrandMark } from "./components/BrandMark";
 import { ChatComposer } from "./components/ChatComposer";
+import { EmergencyHelplinesModal } from "./components/EmergencyHelplinesModal";
 import { MessageBubble } from "./components/MessageBubble";
 import { ProviderSwitcher } from "./components/ProviderSwitcher";
 import { PWAInstallButton } from "./components/PWAInstallButton";
@@ -140,6 +141,7 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scamCheckerOpen, setScamCheckerOpen] = useState(false);
+  const [helplinesOpen, setHelplinesOpen] = useState(false);
   const [settingsInitialProvider, setSettingsInitialProvider] = useState<ProviderId | undefined>(
     undefined
   );
@@ -827,6 +829,18 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
+              onClick={() => setHelplinesOpen(true)}
+              title="Pakistan Emergency & Cyber Crime Helplines"
+              aria-label="Open Emergency Helplines"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50/70 px-2.5 text-xs font-semibold text-red-700 transition-colors hover:border-red-300 hover:bg-red-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300 dark:hover:border-red-400/50 dark:hover:bg-red-500/20 sm:px-3"
+            >
+              <span aria-hidden="true" className="text-sm leading-none">🆘</span>
+              <span className="hidden whitespace-nowrap xl:inline">Emergency Helplines</span>
+              <span className="hidden whitespace-nowrap md:inline xl:hidden">Helplines</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleNewChat}
               title="Start a new chat"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#01411C]/40 hover:bg-emerald-50/50 hover:text-[#01411C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01411C] dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:border-emerald-500/40 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300 sm:px-3"
@@ -935,6 +949,12 @@ export default function App() {
           const prompt = `🛡️ **Scam / Fake SMS Check:**\n\n"${pastedText}"\n\nBarah-e-karam is message, sender ID/number ya link ko Pakistani scam patterns ke mutabiq check karein aur Roman Urdu mein Result, Red Flags aur Safety Action batayein.`;
           void sendMessage(prompt, "scam_check");
         }}
+      />
+
+      {/* Pakistan Emergency & Cyber Crime Helplines Modal */}
+      <EmergencyHelplinesModal
+        isOpen={helplinesOpen}
+        onClose={() => setHelplinesOpen(false)}
       />
     </div>
   );

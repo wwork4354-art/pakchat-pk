@@ -23,6 +23,7 @@ import {
   isPredominantlyUrdu,
 } from "../utils/language";
 import { BrandMark } from "./BrandMark";
+import { ShareMenu } from "./ShareMenu";
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -378,6 +379,10 @@ export function MessageBubble({
                   </>
                 )}
               </button>
+            )}
+
+            {!message.error && (
+              <ShareMenu text={message.text} onCopy={onCopy} />
             )}
 
             {canRegenerate && onRegenerate && (
