@@ -45,4 +45,4 @@ export interface Conversation {
 
 export type VoiceLang = "en-PK" | "ur-PK" | "hi-IN";
 
-export const EMOJI_SAFE_BRAND_EMBLEM = "/src/assets/images/pakchat_emblem_1798692809612.jpg";
+export const EMOJI_SAFE_BRAND_EMBLEM = "/assets/aistudio/image_54fff36f_f5280b2d.jpg";

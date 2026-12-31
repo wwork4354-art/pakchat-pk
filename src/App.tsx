@@ -18,6 +18,8 @@ import { BrandMark } from "./components/BrandMark";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { ProviderSwitcher } from "./components/ProviderSwitcher";
+import { PWAInstallButton } from "./components/PWAInstallButton";
+import { ScamCheckerModal } from "./components/ScamCheckerModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
@@ -137,6 +139,7 @@ export default function App() {
     loadProviderSettings()
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [scamCheckerOpen, setScamCheckerOpen] = useState(false);
   const [settingsInitialProvider, setSettingsInitialProvider] = useState<ProviderId | undefined>(
     undefined
   );
@@ -424,7 +427,8 @@ export default function App() {
     async (
       convId: string,
       outgoingMessages: OutgoingMessage[],
-      assistantMsgId: string
+      assistantMsgId: string,
+      mode: "chat" | "scam_check" = "chat"
     ) => {
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -476,6 +480,7 @@ export default function App() {
             messages: outgoingMessages,
             enableSearch,
             enableUrlContext: true,
+            mode,
             providerConfig: {
               provider: activeProviderId,
               apiKey: activeCred.apiKey,
@@ -550,7 +555,7 @@ export default function App() {
   );
 
   const sendMessage = useCallback(
-    async (overridePrompt?: string) => {
+    async (overridePrompt?: string, mode: "chat" | "scam_check" = "chat") => {
       if (isStreaming) return;
       const textToSend = (overridePrompt ?? input).trim();
       const currentAttachments = overridePrompt !== undefined ? [] : attachments;
@@ -662,7 +667,7 @@ export default function App() {
       ];
 
       setTimeout(() => scrollToBottom(false), 30);
-      await dispatchTurn(targetConvId, outgoingHistory, assistantMsg.id);
+      await dispatchTurn(targetConvId, outgoingHistory, assistantMsg.id, mode);
     },
     [input, attachments, isStreaming, conversations, stopSpeaking, dispatchTurn, scrollToBottom, providerSettings.activeProvider]
   );
@@ -711,7 +716,10 @@ export default function App() {
       };
     });
 
-    await dispatchTurn(convId, outgoing, newAssistantId);
+    const retryMode: "chat" | "scam_check" = lastUser.text.startsWith("🛡️ **Scam / Fake SMS Check:**")
+      ? "scam_check"
+      : "chat";
+    await dispatchTurn(convId, outgoing, newAssistantId, retryMode);
   }, [isStreaming, activeConversation, dispatchTurn]);
 
   // Global drag-and-drop handlers
@@ -827,6 +835,8 @@ export default function App() {
               <span className="hidden whitespace-nowrap sm:inline">New Chat</span>
             </button>
 
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={() => openSettings(providerSettings.activeProvider)}
@@ -863,6 +873,7 @@ export default function App() {
             <WelcomeScreen
               onSelectPrompt={(prompt) => void sendMessage(prompt)}
               onTriggerUpload={() => fileInputRef.current?.click()}
+              onOpenScamChecker={() => setScamCheckerOpen(true)}
             />
           ) : (
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 px-3.5 py-6 sm:px-6 sm:py-8">
@@ -907,13 +918,23 @@ export default function App() {
         />
       </div>
 
-      {/* 7-Provider API Key & Model Settings Modal */}
+      {/* 8-Provider API Key & Model Settings Modal */}
       <SettingsModal
         isOpen={settingsOpen}
         initialProvider={settingsInitialProvider}
         settings={providerSettings}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => setProviderSettings(next)}
+      />
+
+      {/* Anti-Scam & Phishing SMS/Link Checker Modal */}
+      <ScamCheckerModal
+        isOpen={scamCheckerOpen}
+        onClose={() => setScamCheckerOpen(false)}
+        onAnalyze={(pastedText) => {
+          const prompt = `🛡️ **Scam / Fake SMS Check:**\n\n"${pastedText}"\n\nBarah-e-karam is message, sender ID/number ya link ko Pakistani scam patterns ke mutabiq check karein aur Roman Urdu mein Result, Red Flags aur Safety Action batayein.`;
+          void sendMessage(prompt, "scam_check");
+        }}
       />
     </div>
   );

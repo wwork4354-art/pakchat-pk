@@ -11,15 +11,15 @@ export function BrandMark({ size = "sm", className = "" }: BrandMarkProps) {
 
   const dims =
     size === "lg"
-      ? "h-16 w-16 rounded-2xl p-1.5"
+      ? "h-20 w-20 rounded-2xl"
       : size === "md"
-        ? "h-10 w-10 rounded-xl p-1"
-        : "h-8 w-8 rounded-lg p-0.5";
+        ? "h-11 w-11 rounded-xl"
+        : "h-8 w-8 rounded-lg";
 
   if (failed) {
     return (
       <div
-        className={`flex shrink-0 items-center justify-center bg-[#01411C] text-white ${dims} ${className}`}
+        className={`flex shrink-0 items-center justify-center bg-[#01411C] p-1 text-white ${dims} ${className}`}
         aria-label="PakChat_PK emblem"
       >
         <svg viewBox="0 0 36 36" className="h-full w-full" fill="none" aria-hidden="true">
@@ -38,14 +38,14 @@ export function BrandMark({ size = "sm", className = "" }: BrandMarkProps) {
 
   return (
     <div
-      className={`flex shrink-0 items-center justify-center overflow-hidden bg-white ring-1 ring-slate-200 dark:ring-white/15 ${dims} ${className}`}
+      className={`flex shrink-0 items-center justify-center overflow-hidden bg-[#0e2417] ring-1 ring-[#01411C]/20 dark:ring-emerald-400/25 ${dims} ${className}`}
     >
       <img
         src={EMOJI_SAFE_BRAND_EMBLEM}
         alt="PakChat_PK"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="h-full w-full object-contain"
+        className="h-full w-full object-cover"
       />
     </div>
   );

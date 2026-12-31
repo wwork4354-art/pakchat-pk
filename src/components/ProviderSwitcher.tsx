@@ -90,9 +90,13 @@ export function ProviderSwitcher({
                   ? cred.apiKey.trim()
                     ? "Custom key"
                     : "Built-in"
-                  : ready
-                    ? "Ready"
-                    : "Add key";
+                  : id === "pollinations"
+                    ? cred.apiKey.trim()
+                      ? "Ready"
+                      : "Free"
+                    : ready
+                      ? "Ready"
+                      : "Add key";
 
               return (
                 <button

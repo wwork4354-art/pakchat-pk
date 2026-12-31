@@ -4,6 +4,7 @@ import { BrandMark } from "./BrandMark";
 interface WelcomeScreenProps {
   onSelectPrompt: (prompt: string) => void;
   onTriggerUpload: () => void;
+  onOpenScamChecker: () => void;
 }
 
 interface QuickPrompt {
@@ -40,11 +41,15 @@ const QUICK_PROMPTS: QuickPrompt[] = [
   },
 ];
 
-export function WelcomeScreen({ onSelectPrompt, onTriggerUpload }: WelcomeScreenProps) {
+export function WelcomeScreen({
+  onSelectPrompt,
+  onTriggerUpload,
+  onOpenScamChecker,
+}: WelcomeScreenProps) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-col items-center text-center">
-        <BrandMark size="lg" className="mb-4 shadow-xs" />
+        <BrandMark size="lg" className="mb-4 shadow-sm" />
 
         <h1 className="text-balance text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
           Assalam-o-Alaikum, I&apos;m{" "}
@@ -60,14 +65,32 @@ export function WelcomeScreen({ onSelectPrompt, onTriggerUpload }: WelcomeScreen
           <span aria-hidden="true">·</span>
           <span>Image &amp; Video Analysis</span>
           <span aria-hidden="true">·</span>
-          <span>Live Web Search</span>
+          <span>Anti-Scam Check</span>
           <span aria-hidden="true">·</span>
           <span>Voice Input &amp; Read-Aloud</span>
         </div>
       </div>
 
-      {/* 4 Quick-Start Prompt Cards */}
+      {/* Prominent Anti-Scam Quick-Action Card + 4 Quick-Start Prompt Cards */}
       <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={onOpenScamChecker}
+          className="group flex flex-col justify-between rounded-xl border border-amber-300/90 bg-amber-50/75 p-4 text-left transition-all duration-150 hover:border-amber-500/70 hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:border-amber-500/35 dark:bg-amber-500/10 dark:hover:border-amber-400/60 dark:hover:bg-amber-500/15 sm:col-span-2"
+        >
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-bold leading-snug text-slate-900 dark:text-white">
+                🛡️ Scam / Fake SMS Check Karein
+              </div>
+              <div className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-amber-100/80">
+                Mashkook JazzCash, EasyPaisa, bank SMS ya link paste kar ke asli ya naqli check karein
+              </div>
+            </div>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-amber-600 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 dark:text-amber-300" />
+          </div>
+        </button>
+
         {QUICK_PROMPTS.map((item) => (
           <button
             key={item.label}

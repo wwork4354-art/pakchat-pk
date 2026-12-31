@@ -3,6 +3,7 @@ export type ProviderId =
   | "groq"
   | "openrouter"
   | "siliconflow"
+  | "pollinations"
   | "replicate"
   | "anges"
   | "surface";
@@ -39,6 +40,7 @@ export const PROVIDER_ORDER: ProviderId[] = [
   "groq",
   "openrouter",
   "siliconflow",
+  "pollinations",
   "replicate",
   "anges",
   "surface",
@@ -51,25 +53,26 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     shortLabel: "Gemini",
     kind: "gemini",
     defaultBaseUrl: "",
-    baseUrlEditable: false,
-    defaultModel: "gemini-3.5-flash-lite",
+    baseUrlEditable: true,
+    defaultModel: "gemini-2.5-flash",
     suggestedModels: [
+      "gemini-2.5-flash",
       "gemini-3.5-flash-lite",
       "gemini-helium",
       "gemini-4-hydrogen",
     ],
     keyLabel: "API Key (optional override)",
-    keyPlaceholder: "Uses built-in server key by default",
+    keyPlaceholder: "Uses built-in server key when running here (required on Cloudflare)",
     description: "Multimodal chat (images, short videos, Urdu & Roman Urdu, web search).",
     optionalKey: true,
-    docsHint: "Leave blank to use the built-in server key automatically.",
+    docsHint: "On AI Studio, blank key uses the built-in server key. On Cloudflare static hosting, enter your Gemini API key.",
   },
   groq: {
     id: "groq",
     name: "Groq AI",
     shortLabel: "Groq",
     kind: "openai",
-    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    defaultBaseUrl: "https://groq.com",
     baseUrlEditable: true,
     defaultModel: "llama-3.3-70b-versatile",
     suggestedModels: [
@@ -81,33 +84,33 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     keyLabel: "Groq API Key",
     keyPlaceholder: "gsk_...",
     description: "Ultra-fast inference via Groq's OpenAI-compatible API.",
-    docsHint: "Endpoint: https://api.groq.com/openai/v1/chat/completions",
+    docsHint: "Auto-routes https://groq.com to https://api.groq.com/openai/v1/chat/completions.",
   },
   openrouter: {
     id: "openrouter",
-    name: "OpenRouter",
+    name: "OpenRouter AI",
     shortLabel: "OpenRouter",
     kind: "openai",
-    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultBaseUrl: "https://openrouter.ai",
     baseUrlEditable: true,
-    defaultModel: "google/gemini-2.0-flash-exp:free",
+    defaultModel: "openrouter/free",
     suggestedModels: [
-      "google/gemini-2.0-flash-exp:free",
+      "openrouter/free",
       "meta-llama/llama-3.3-70b-instruct:free",
       "deepseek/deepseek-chat",
       "qwen/qwen-2.5-72b-instruct",
     ],
     keyLabel: "OpenRouter API Key",
     keyPlaceholder: "sk-or-v1-...",
-    description: "Access hundreds of open and commercial models through one key.",
-    docsHint: "Endpoint: https://openrouter.ai/api/v1/chat/completions",
+    description: "Access hundreds of free and commercial models through one key.",
+    docsHint: "Auto-routes https://openrouter.ai to https://openrouter.ai/api/v1/chat/completions.",
   },
   siliconflow: {
     id: "siliconflow",
-    name: "SiliconFlow",
+    name: "SiliconFlow AI",
     shortLabel: "SiliconFlow",
     kind: "openai",
-    defaultBaseUrl: "https://api.siliconflow.com/v1",
+    defaultBaseUrl: "https://siliconflow.com",
     baseUrlEditable: true,
     defaultModel: "Qwen/Qwen2.5-72B-Instruct",
     suggestedModels: [
@@ -119,15 +122,35 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     keyLabel: "SiliconFlow API Key",
     keyPlaceholder: "sk-...",
     description: "High-speed Qwen, DeepSeek, and Llama models via SiliconFlow.",
-    docsHint: "Endpoint: https://api.siliconflow.com/v1/chat/completions",
+    docsHint: "Auto-routes https://siliconflow.com to https://api.siliconflow.com/v1/chat/completions.",
+  },
+  pollinations: {
+    id: "pollinations",
+    name: "Pollinations AI",
+    shortLabel: "Pollinations",
+    kind: "openai",
+    defaultBaseUrl: "https://pollinations.ai",
+    baseUrlEditable: true,
+    defaultModel: "openai",
+    suggestedModels: [
+      "openai",
+      "mistral",
+      "llama",
+      "deepseek",
+    ],
+    keyLabel: "API Key (Optional)",
+    keyPlaceholder: "Optional — leave blank for free access",
+    description: "Free OpenAI-compatible text generation that works even without an API key.",
+    optionalKey: true,
+    docsHint: "Works with an empty key (skips Authorization header). Auto-routes https://pollinations.ai to https://gen.pollinations.ai/v1/chat/completions.",
   },
   replicate: {
     id: "replicate",
-    name: "Replicate",
+    name: "Replicate AI",
     shortLabel: "Replicate",
     kind: "replicate",
-    defaultBaseUrl: "https://api.replicate.com/v1",
-    baseUrlEditable: false,
+    defaultBaseUrl: "https://replicate.com",
+    baseUrlEditable: true,
     defaultModel: "meta/meta-llama-3-70b-instruct",
     suggestedModels: [
       "meta/meta-llama-3-70b-instruct",
@@ -137,7 +160,7 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     keyLabel: "Replicate API Token",
     keyPlaceholder: "r8_...",
     description: "Run open-weights models directly using Replicate Predictions API.",
-    docsHint: "Use owner/model-name format (e.g. meta/meta-llama-3-70b-instruct).",
+    docsHint: "Auto-routes https://replicate.com to https://api.replicate.com/v1. Use owner/model format.",
   },
   anges: {
     id: "anges",
@@ -169,7 +192,7 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
   },
 };
 
-const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v1";
+const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v2";
 
 export function getDefaultProviderSettings(): ProviderSettingsState {
   const providers = {} as Record<ProviderId, ProviderCredential>;
@@ -190,7 +213,10 @@ export function getDefaultProviderSettings(): ProviderSettingsState {
 export function loadProviderSettings(): ProviderSettingsState {
   const defaults = getDefaultProviderSettings();
   try {
-    const raw = window.localStorage.getItem(PROVIDERS_STORAGE_KEY);
+    // Gracefully migrate from v1 storage if v2 isn't present yet
+    const raw =
+      window.localStorage.getItem(PROVIDERS_STORAGE_KEY) ??
+      window.localStorage.getItem("pakchat_pk_providers_v1");
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ProviderSettingsState>;
     const activeProvider: ProviderId =
@@ -233,7 +259,8 @@ export function saveProviderSettings(state: ProviderSettingsState): void {
 }
 
 export function isProviderReady(id: ProviderId, cred: ProviderCredential): boolean {
-  if (id === "gemini") return true; // built-in server key works out of the box
+  if (id === "gemini") return true; // built-in server key on AI Studio; prompted clearly if missing on Cloudflare static
+  if (id === "pollinations") return Boolean(cred.model.trim() || PROVIDER_DEFINITIONS.pollinations.defaultModel);
   if (!cred.apiKey.trim()) return false;
   if ((id === "anges" || id === "surface") && (!cred.baseUrl.trim() || !cred.model.trim())) {
     return false;

@@ -1,5 +1,10 @@
+import { SCAM_CHECKER_INSTRUCTION, SYSTEM_INSTRUCTION } from "../config/systemPrompt";
 import type { SourceCitation } from "../types/chat";
-import type { ProviderId } from "../types/providers";
+import { PROVIDER_DEFINITIONS, type ProviderId } from "../types/providers";
+import {
+  normalizeOpenAiEndpoint,
+  normalizeReplicateBaseUrl,
+} from "../utils/providerEndpoints";
 
 export interface OutgoingAttachment {
   kind: "image" | "video";
@@ -31,12 +36,401 @@ export interface StreamCallbacks {
 export const API_ENDPOINT = "/api/chat";
 const CLIENT_REQUEST_TIMEOUT_MS = 45_000;
 
+async function readOpenAiSseStream(
+  response: Response,
+  providerName: string,
+  model: string,
+  callbacks: StreamCallbacks
+): Promise<void> {
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json") || !response.body) {
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string } | string;
+    };
+    if (data.error) {
+      const msg = typeof data.error === "string" ? data.error : data.error.message;
+      callbacks.onError(`${providerName}: ${msg || "Request failed."}`, { needsSettings: true });
+      return;
+    }
+    const text = data.choices?.[0]?.message?.content ?? "";
+    if (!text) {
+      callbacks.onError(
+        `${providerName} returned an empty response for model "${model}".`,
+        { needsSettings: true }
+      );
+      return;
+    }
+    callbacks.onDelta(text);
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let emittedText = false;
+
+  const processLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("data:")) return false;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr || jsonStr === "[DONE]") return jsonStr === "[DONE]";
+    try {
+      const parsed = JSON.parse(jsonStr) as {
+        choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+        error?: { message?: string } | string;
+      };
+      if (parsed.error) {
+        const msg = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
+        callbacks.onError(`${providerName}: ${msg || "Upstream error."}`, { needsSettings: true });
+        return true;
+      }
+      const chunk =
+        parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? "";
+      if (chunk) {
+        emittedText = true;
+        callbacks.onDelta(chunk);
+      }
+    } catch {
+      // skip malformed partial frame
+    }
+    return false;
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (processLine(line)) return;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) processLine(buffer);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!emittedText) {
+    callbacks.onError(
+      `${providerName} returned no text for model "${model}". Check your model name in Settings.`,
+      { needsSettings: true }
+    );
+  }
+}
+
+/**
+ * Direct browser fallback used automatically when PakChat_PK is exported and
+ * deployed as a static site (e.g. Cloudflare Pages without an Express /api/chat backend).
+ */
+async function callProviderDirectFromBrowser(
+  payload: {
+    messages: OutgoingMessage[];
+    providerConfig?: ProviderRequestOptions;
+    mode?: "chat" | "scam_check";
+  },
+  callbacks: StreamCallbacks,
+  signal: AbortSignal
+): Promise<void> {
+  const cfg = payload.providerConfig ?? { provider: "gemini" };
+  const providerId: ProviderId = cfg.provider || "gemini";
+  const def = PROVIDER_DEFINITIONS[providerId];
+  const apiKey = cfg.apiKey?.trim() || "";
+  const model = cfg.model?.trim() || def.defaultModel;
+  const rawBaseUrl = cfg.baseUrl?.trim() || def.defaultBaseUrl;
+  const activeInstruction =
+    payload.mode === "scam_check" ? SCAM_CHECKER_INSTRUCTION : SYSTEM_INSTRUCTION;
+
+  if (providerId === "gemini") {
+    if (!apiKey) {
+      callbacks.onError(
+        "Google Gemini API key is required on static hosting (Cloudflare). Open Settings to add your key, or switch to Pollinations AI.",
+        { needsSettings: true }
+      );
+      return;
+    }
+
+    const cleanBase = (
+      rawBaseUrl || "https://generativelanguage.googleapis.com"
+    ).replace(/\/+$/, "");
+    const url = `${cleanBase}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+
+    const contents = payload.messages.map((m, idx, arr) => {
+      const isLast = idx === arr.length - 1;
+      const parts: Array<Record<string, unknown>> = [];
+      if (isLast && m.role === "user" && m.attachments?.length) {
+        for (const att of m.attachments) {
+          if (att.data) {
+            parts.push({ inline_data: { mime_type: att.mimeType, data: att.data } });
+          }
+        }
+      }
+      if (m.text.trim()) parts.push({ text: m.text.trim() });
+      return { role: m.role === "assistant" ? "model" : "user", parts };
+    });
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: activeInstruction }] },
+        contents,
+      }),
+      signal,
+    });
+
+    if (!res.ok) {
+      let msg = `Google Gemini request failed (${res.status}).`;
+      try {
+        const j = (await res.json()) as { error?: { message?: string } };
+        if (j.error?.message) msg = `Google Gemini: ${j.error.message}`;
+      } catch {
+        // keep fallback
+      }
+      callbacks.onError(msg, { needsSettings: true });
+      return;
+    }
+
+    if (!res.body) {
+      callbacks.onError("Google Gemini returned an empty stream.", { needsSettings: true });
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let emitted = false;
+
+    const handleChunkLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr) return;
+      try {
+        const json = JSON.parse(dataStr) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+        if (text) {
+          emitted = true;
+          callbacks.onDelta(text);
+        }
+      } catch {
+        // ignore partial frame
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const l of lines) handleChunkLine(l);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleChunkLine(buffer);
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!emitted) {
+      callbacks.onError(
+        `Google Gemini (${model}) returned no text. Check your model name and API key in Settings.`,
+        { needsSettings: true }
+      );
+    }
+    return;
+  }
+
+  if (providerId === "replicate") {
+    if (!apiKey) {
+      callbacks.onError("Replicate API token is missing. Open Settings to add your token (r8_...).", {
+        needsSettings: true,
+      });
+      return;
+    }
+    const baseV1 = normalizeReplicateBaseUrl(rawBaseUrl);
+    const parts = model.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    if (parts.length !== 2) {
+      callbacks.onError(
+        `Invalid Replicate model "${model}". Use owner/model format (e.g. meta/meta-llama-3-70b-instruct).`,
+        { needsSettings: true }
+      );
+      return;
+    }
+    const url = `${baseV1}/models/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/predictions`;
+    const prompt = payload.messages
+      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.trim()}`)
+      .join("\n\n");
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          Prefer: "wait=30",
+        },
+        body: JSON.stringify({
+          input: {
+            prompt: `${prompt}\n\nAssistant:`,
+            system_prompt: activeInstruction,
+            max_tokens: 1024,
+          },
+        }),
+        signal,
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        callbacks.onError(`Replicate error (${res.status}): ${text.slice(0, 220)}`, {
+          needsSettings: true,
+        });
+        return;
+      }
+      const pred = (await res.json()) as { output?: unknown; error?: string; status?: string };
+      if (pred.status === "failed") {
+        callbacks.onError(`Replicate failed: ${pred.error || "Check model name and token."}`, {
+          needsSettings: true,
+        });
+        return;
+      }
+      const out = Array.isArray(pred.output)
+        ? pred.output.join("")
+        : typeof pred.output === "string"
+          ? pred.output
+          : "";
+      if (!out.trim()) {
+        callbacks.onError("Replicate returned an empty response.", { needsSettings: true });
+        return;
+      }
+      callbacks.onDelta(out);
+    } catch {
+      callbacks.onError(
+        "Replicate blocked by browser CORS on static hosting. Use a Cloudflare Worker proxy or switch to Pollinations, Groq, OpenRouter, or Gemini.",
+        { needsSettings: true }
+      );
+    }
+    return;
+  }
+
+  // OpenAI-compatible providers (Groq, OpenRouter, SiliconFlow, Pollinations, Anges AI, Surface AI)
+  if (providerId !== "pollinations" && !apiKey) {
+    callbacks.onError(`${def.name} API key is missing. Open Settings to add your key.`, {
+      needsSettings: true,
+    });
+    return;
+  }
+
+  let endpoint: string;
+  try {
+    endpoint = normalizeOpenAiEndpoint(providerId, rawBaseUrl);
+  } catch (err) {
+    callbacks.onError(err instanceof Error ? err.message : `Invalid Base URL for ${def.name}.`, {
+      needsSettings: true,
+    });
+    return;
+  }
+
+  const formattedMessages: Array<Record<string, unknown>> = [
+    { role: "system", content: activeInstruction },
+  ];
+
+  payload.messages.forEach((m, i) => {
+    const isLast = i === payload.messages.length - 1;
+    const imgs = isLast ? (m.attachments ?? []).filter((a) => a.kind === "image" && a.data) : [];
+    if (m.role === "user" && imgs.length > 0) {
+      const content: Array<Record<string, unknown>> = [
+        { type: "text", text: m.text.trim() || "Analyze the attached image." },
+        ...imgs.map((img) => ({
+          type: "image_url",
+          image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+        })),
+      ];
+      formattedMessages.push({ role: "user", content });
+    } else if (m.text.trim()) {
+      formattedMessages.push({ role: m.role, content: m.text.trim() });
+    }
+  });
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  // Skip Authorization header for Pollinations when API key is blank
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  if (providerId === "openrouter") {
+    headers["HTTP-Referer"] = window.location.origin;
+    headers["X-Title"] = "PakChat_PK";
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: formattedMessages,
+        stream: true,
+      }),
+      signal,
+    });
+
+    if (!res.ok) {
+      let msg = `${def.name} error (${res.status}).`;
+      try {
+        const text = await res.text();
+        try {
+          const parsed = JSON.parse(text) as { error?: { message?: string } | string };
+          msg =
+            typeof parsed.error === "string"
+              ? `${def.name}: ${parsed.error}`
+              : parsed.error?.message
+                ? `${def.name}: ${parsed.error.message}`
+                : `${def.name}: ${text.slice(0, 220)}`;
+        } catch {
+          msg = `${def.name}: ${text.slice(0, 220)}`;
+        }
+      } catch {
+        // keep default
+      }
+      callbacks.onError(msg, { needsSettings: true });
+      return;
+    }
+
+    await readOpenAiSseStream(res, def.name, model, callbacks);
+  } catch (err) {
+    if ((err as { name?: string })?.name === "AbortError") throw err;
+    callbacks.onError(
+      `Could not reach ${def.name} (${endpoint}). Check your Base URL, API key, or CORS settings.`,
+      { needsSettings: true }
+    );
+  }
+}
+
 export async function streamChatCompletion(
   payload: {
     messages: OutgoingMessage[];
     enableSearch: boolean;
     enableUrlContext?: boolean;
     providerConfig?: ProviderRequestOptions;
+    mode?: "chat" | "scam_check";
   },
   callbacks: StreamCallbacks,
   externalSignal?: AbortSignal
@@ -61,14 +455,35 @@ export async function streamChatCompletion(
   };
 
   try {
-    const response = await fetch(API_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: internalController.signal,
-    });
+    let response: Response | null = null;
+    try {
+      response = await fetch(API_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: internalController.signal,
+      });
+    } catch (fetchErr) {
+      if ((fetchErr as { name?: string })?.name === "AbortError") {
+        throw fetchErr;
+      }
+      // Backend unreachable (e.g. static Cloudflare deployment) -> fall back to direct fetch
+      response = null;
+    }
+
+    const contentType = response?.headers.get("content-type") || "";
+    if (
+      !response ||
+      response.status === 404 ||
+      response.status === 405 ||
+      contentType.includes("text/html")
+    ) {
+      await callProviderDirectFromBrowser(payload, callbacks, internalController.signal);
+      finishOnce();
+      return;
+    }
 
     if (!response.ok) {
       let errorMsg = `Request failed (${response.status}). Please try again.`;
@@ -90,7 +505,6 @@ export async function streamChatCompletion(
       return;
     }
 
-    const contentType = response.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const data = (await response.json()) as {
         text?: string;
@@ -176,7 +590,6 @@ export async function streamChatCompletion(
         }
       }
 
-      // Flush decoder and any trailing SSE block without final blank line
       buffer += decoder.decode();
       if (buffer.trim()) {
         processEventBlock(buffer);
@@ -207,7 +620,7 @@ export async function streamChatCompletion(
       err instanceof Error && err.message
         ? err.message
         : "Network error while contacting the server. Please try again.";
-    callbacks.onError(msg);
+    callbacks.onError(msg, { needsSettings: true });
     finishOnce();
   } finally {
     window.clearTimeout(timer);

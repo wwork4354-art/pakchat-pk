@@ -236,21 +236,32 @@ export function SettingsModal({
                 </div>
               </div>
 
-              {/* Base URL (for OpenAI-compatible providers) */}
+              {/* Base URL (editable for all providers) */}
               {def.baseUrlEditable && (
                 <div>
                   <label
                     htmlFor={`provider-url-${selectedTab}`}
-                    className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200"
                   >
-                    Base URL
+                    <span>
+                      Base URL{selectedTab === "gemini" ? " (Optional)" : ""}
+                    </span>
+                    {selectedTab === "pollinations" && (
+                      <span className="font-normal text-[#01411C] dark:text-emerald-400">
+                        No key required
+                      </span>
+                    )}
                   </label>
                   <input
                     id={`provider-url-${selectedTab}`}
                     type="url"
                     value={cred.baseUrl}
                     onChange={(e) => updateCurrent({ baseUrl: e.target.value })}
-                    placeholder={def.defaultBaseUrl || "https://api.example.com/v1"}
+                    placeholder={
+                      selectedTab === "gemini"
+                        ? "Optional custom proxy URL (leave blank for default)"
+                        : def.defaultBaseUrl || "https://api.example.com/v1"
+                    }
                     className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[#01411C] focus:outline-none focus:ring-2 focus:ring-[#01411C]/15 dark:border-white/15 dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-emerald-500"
                   />
                 </div>
