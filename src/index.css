@@ -1,0 +1,230 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-urdu: "Noto Nastaliq Urdu", "Plus Jakarta Sans", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-pak-emerald: #01411c;
+  --color-pak-emerald-hover: #015424;
+  --color-pak-emerald-deep: #012e14;
+  --color-pak-gold: #c6a15b;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+  }
+
+  body {
+    overflow: hidden;
+  }
+
+  /* Smooth subtle scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(15, 23, 42, 0.16);
+    border-radius: 9999px;
+  }
+
+  .dark ::-webkit-scrollbar-thumb {
+    background: rgba(226, 232, 240, 0.18);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(1, 65, 28, 0.35);
+  }
+
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background: rgba(52, 211, 153, 0.35);
+  }
+}
+
+/* Native Urdu Nastaliq typography with comfortable line spacing */
+.urdu-text {
+  font-family: var(--font-urdu);
+  line-height: 2.25;
+  text-align: right;
+  direction: rtl;
+}
+
+.urdu-text p,
+.urdu-text li {
+  line-height: 2.3;
+}
+
+/* Crisp markdown styling inside AI response cards */
+.pak-prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.pak-prose > *:first-child {
+  margin-top: 0;
+}
+
+.pak-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.pak-prose p {
+  margin-top: 0.65rem;
+  margin-bottom: 0.65rem;
+}
+
+.pak-prose h1,
+.pak-prose h2,
+.pak-prose h3,
+.pak-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.15rem;
+  margin-bottom: 0.45rem;
+  line-height: 1.35;
+}
+
+.pak-prose h1 {
+  font-size: 1.25rem;
+}
+
+.pak-prose h2 {
+  font-size: 1.125rem;
+}
+
+.pak-prose h3 {
+  font-size: 1rem;
+}
+
+.pak-prose ul,
+.pak-prose ol {
+  margin-top: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding-inline-start: 1.35rem;
+}
+
+.pak-prose ul {
+  list-style-type: disc;
+}
+
+.pak-prose ol {
+  list-style-type: decimal;
+}
+
+.pak-prose li {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.pak-prose blockquote {
+  margin: 0.85rem 0;
+  padding: 0.65rem 1rem;
+  border-radius: 0.5rem;
+  background-color: rgba(1, 65, 28, 0.05);
+  color: inherit;
+  font-style: normal;
+}
+
+.dark .pak-prose blockquote {
+  background-color: rgba(16, 185, 129, 0.08);
+}
+
+.pak-prose a {
+  color: #01411c;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.dark .pak-prose a {
+  color: #34d399;
+}
+
+.pak-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pak-prose th,
+.pak-prose td {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  text-align: start;
+}
+
+.dark .pak-prose th,
+.dark .pak-prose td {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.pak-prose th {
+  font-weight: 600;
+  background-color: rgba(1, 65, 28, 0.06);
+}
+
+.dark .pak-prose th {
+  background-color: rgba(16, 185, 129, 0.1);
+}
+
+.pak-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(15, 23, 42, 0.1);
+  margin: 1rem 0;
+}
+
+.dark .pak-prose hr {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+@keyframes subtleFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: subtleFadeUp 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes typingPulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.typing-dot {
+  animation: typingPulse 1.2s infinite ease-in-out;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}

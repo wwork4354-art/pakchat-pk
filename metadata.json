@@ -1,0 +1,6 @@
+{
+  "name": "PakChat_PK",
+  "description": "Smart Multimodal Pakistani AI Assistant supporting English, Urdu Nastaliq, and Roman Urdu with image/video analysis, web search grounding, and voice input/output.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
