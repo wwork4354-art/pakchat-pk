@@ -16,7 +16,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const TOOL_TIMEOUT_MS = 6_000;
-const UPSTREAM_TIMEOUT_MS = 15_000;
+const UPSTREAM_TIMEOUT_MS = 12_000;
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
@@ -743,7 +743,7 @@ async function handleOpenAiCompatibleProvider(
     const isTimeout = (err as { name?: string })?.name === "AbortError";
     res.status(isTimeout ? 504 : 502).json({
       error: isTimeout
-        ? `${defaults.name} timed out after 15s. Check your endpoint URL or try another provider.`
+        ? `${defaults.name} timed out after 12s. Check your endpoint URL or try another provider.`
         : `Could not connect to ${defaults.name} (${err instanceof Error ? err.message : "network error"}).`,
       needsSettings: true,
     });

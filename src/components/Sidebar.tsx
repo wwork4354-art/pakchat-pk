@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import {
+  LogOut,
   MessageSquare,
   PanelLeftClose,
   Plus,
@@ -8,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import type { Conversation } from "../types/chat";
+import type { AuthUser } from "../utils/auth";
 import { formatRelativeTime, isPredominantlyUrdu } from "../utils/language";
 import { BrandMark } from "./BrandMark";
 
@@ -15,6 +17,8 @@ interface SidebarProps {
   conversations: Conversation[];
   activeId: string | null;
   isOpen: boolean;
+  user?: AuthUser | null;
+  onLogout?: () => void;
   onCloseMobile: () => void;
   onToggleCollapse: () => void;
   onSelect: (id: string) => void;
@@ -27,6 +31,8 @@ export const Sidebar = memo(function Sidebar({
   conversations,
   activeId,
   isOpen,
+  user,
+  onLogout,
   onCloseMobile,
   onToggleCollapse,
   onSelect,
@@ -214,7 +220,36 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         {/* Footer Actions */}
-        <div className="border-t border-slate-200/80 px-3 py-2.5 dark:border-emerald-950/60">
+        <div className="space-y-2 border-t border-slate-200/80 px-3 py-2.5 dark:border-emerald-950/60">
+          {user && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-2.5 py-2 dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="flex min-w-0 items-center gap-2">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#01411C] text-xs font-bold text-white dark:bg-emerald-600">
+                  {user.name.trim().charAt(0).toUpperCase() || "U"}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {user.name}
+                  </div>
+                  <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                    {user.email}
+                  </div>
+                </div>
+              </div>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Logout"
+                  aria-label="Logout"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {conversations.length > 0 ? (
             <button
               type="button"

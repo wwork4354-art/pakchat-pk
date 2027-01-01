@@ -17,7 +17,17 @@ export interface ProviderCredential {
 
 export interface ProviderSettingsState {
   activeProvider: ProviderId;
+  backendProxyUrl: string;
   providers: Record<ProviderId, ProviderCredential>;
+}
+
+export const PROXY_URL = "https://" + "pakchat-proxy.wwork4354.workers.dev";
+export const DEFAULT_BACKEND_PROXY_URL = PROXY_URL;
+const OPTIONAL_KEY_PLACEHOLDER =
+  "Optional: Add your own API key (Leave blank to use PakChat_PK Server)";
+
+export function getProxyProviderId(id: ProviderId): string {
+  return id === "anges" ? "agnes" : id;
 }
 
 export interface ProviderDefinition {
@@ -63,11 +73,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "gemini-helium",
       "gemini-4-hydrogen",
     ],
-    keyLabel: "API Key (optional override)",
-    keyPlaceholder: "Uses built-in server key when running here (required on Cloudflare)",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
     description: "Multimodal chat (images, short videos, Urdu & Roman Urdu, web search).",
     optionalKey: true,
-    docsHint: "On AI Studio, blank key uses the built-in server key. On Cloudflare static hosting, enter your Gemini API key.",
+    docsHint: "Leave API key blank to use the Backend Proxy automatically. Add your own key only to override.",
   },
   groq: {
     id: "groq",
@@ -83,10 +93,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "mixtral-8x7b-32768",
       "gemma2-9b-it",
     ],
-    keyLabel: "Groq API Key",
-    keyPlaceholder: "gsk_...",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
     description: "Ultra-fast inference via Groq's OpenAI-compatible API.",
-    docsHint: "Auto-routes https://groq.com to https://api.groq.com/openai/v1/chat/completions.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy by default. With your own key, auto-routes to api.groq.com/openai/v1/chat/completions.",
   },
   openrouter: {
     id: "openrouter",
@@ -102,10 +113,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "deepseek/deepseek-chat",
       "qwen/qwen-2.5-72b-instruct",
     ],
-    keyLabel: "OpenRouter API Key",
-    keyPlaceholder: "sk-or-v1-...",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
     description: "Access hundreds of free and commercial models through one key.",
-    docsHint: "Auto-routes https://openrouter.ai to https://openrouter.ai/api/v1/chat/completions.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy by default. With your own key, auto-routes to openrouter.ai/api/v1/chat/completions.",
   },
   siliconflow: {
     id: "siliconflow",
@@ -121,10 +133,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "Qwen/Qwen2.5-7B-Instruct",
       "meta-llama/Llama-3.3-70B-Instruct",
     ],
-    keyLabel: "SiliconFlow API Key",
-    keyPlaceholder: "sk-...",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
     description: "High-speed Qwen, DeepSeek, and Llama models via SiliconFlow.",
-    docsHint: "Auto-routes https://siliconflow.com to https://api.siliconflow.com/v1/chat/completions.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy by default. With your own key, auto-routes to api.siliconflow.com/v1/chat/completions.",
   },
   pollinations: {
     id: "pollinations",
@@ -140,11 +153,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "llama",
       "deepseek",
     ],
-    keyLabel: "API Key (Optional)",
-    keyPlaceholder: "Optional — leave blank for free access",
-    description: "Free OpenAI-compatible text generation that works even without an API key.",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
+    description: "OpenAI-compatible text generation via Backend Proxy or optional direct key.",
     optionalKey: true,
-    docsHint: "Works with an empty key (skips Authorization header). Auto-routes https://pollinations.ai to https://gen.pollinations.ai/v1/chat/completions.",
+    docsHint: "Uses Backend Proxy by default. With your own key, auto-routes to gen.pollinations.ai/v1/chat/completions.",
   },
   mistral: {
     id: "mistral",
@@ -160,10 +173,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "mistral-large-latest",
       "open-mistral-nemo",
     ],
-    keyLabel: "Mistral API Key",
-    keyPlaceholder: "Enter your Mistral AI key",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
     description: "Fast multilingual models from Mistral AI with real-time token streaming.",
-    docsHint: "Auto-routes https://mistral.ai to https://api.mistral.ai/v1/chat/completions.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy by default. With your own key, auto-routes to api.mistral.ai/v1/chat/completions.",
   },
   replicate: {
     id: "replicate",
@@ -178,10 +192,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "meta/meta-llama-3-8b-instruct",
       "meta/meta-llama-3.1-405b-instruct",
     ],
-    keyLabel: "Replicate API Token",
-    keyPlaceholder: "r8_...",
-    description: "Run open-weights models directly using Replicate Predictions API.",
-    docsHint: "Auto-routes https://replicate.com to https://api.replicate.com/v1. Use owner/model format.",
+    keyLabel: "Personal API Token (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
+    description: "Run open-weights models via Backend Proxy or your own Replicate token.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy by default. With your own token, routes to api.replicate.com/v1.",
   },
   anges: {
     id: "anges",
@@ -192,10 +207,11 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     baseUrlEditable: true,
     defaultModel: "",
     suggestedModels: [],
-    keyLabel: "Anges AI API Key",
-    keyPlaceholder: "Enter your Anges AI key",
-    description: "Connect any OpenAI-compatible Anges AI endpoint and model.",
-    docsHint: "Enter your Anges AI base URL (ending in /v1 or full /chat/completions).",
+    keyLabel: "Personal API Key (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
+    description: "Connect through Backend Proxy or any OpenAI-compatible Anges AI endpoint.",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy (/agnes) when key is blank. Enter Base URL & Model to override.",
   },
   surface: {
     id: "surface",
@@ -211,14 +227,15 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
       "deepseek-ai/DeepSeek-V3",
       "mistralai/Mistral-7B-Instruct-v0.3",
     ],
-    keyLabel: "Surface AI / Hugging Face Token",
-    keyPlaceholder: "hf_...",
-    description: "Pre-configured for Hugging Face Router API tokens (hf_...) with streaming.",
-    docsHint: "Auto-routes https://huggingface.co to https://router.huggingface.co/v1/chat/completions.",
+    keyLabel: "Personal API Key / HF Token (Optional)",
+    keyPlaceholder: OPTIONAL_KEY_PLACEHOLDER,
+    description: "Uses Backend Proxy by default or your own Hugging Face Router token (hf_...).",
+    optionalKey: true,
+    docsHint: "Uses Backend Proxy (/surface) when key is blank. Auto-routes huggingface.co to router.huggingface.co/v1/chat/completions.",
   },
 };
 
-const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v2";
+const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v3";
 
 export function getDefaultProviderSettings(): ProviderSettingsState {
   const providers = {} as Record<ProviderId, ProviderCredential>;
@@ -232,6 +249,7 @@ export function getDefaultProviderSettings(): ProviderSettingsState {
   }
   return {
     activeProvider: "gemini",
+    backendProxyUrl: DEFAULT_BACKEND_PROXY_URL,
     providers,
   };
 }
@@ -239,9 +257,9 @@ export function getDefaultProviderSettings(): ProviderSettingsState {
 export function loadProviderSettings(): ProviderSettingsState {
   const defaults = getDefaultProviderSettings();
   try {
-    // Gracefully migrate from v1 storage if v2 isn't present yet
     const raw =
       window.localStorage.getItem(PROVIDERS_STORAGE_KEY) ??
+      window.localStorage.getItem("pakchat_pk_providers_v2") ??
       window.localStorage.getItem("pakchat_pk_providers_v1");
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ProviderSettingsState>;
@@ -249,6 +267,8 @@ export function loadProviderSettings(): ProviderSettingsState {
       parsed.activeProvider && PROVIDER_ORDER.includes(parsed.activeProvider)
         ? parsed.activeProvider
         : "gemini";
+
+    const backendProxyUrl = PROXY_URL;
 
     const merged = { ...defaults.providers };
     if (parsed.providers && typeof parsed.providers === "object") {
@@ -270,7 +290,7 @@ export function loadProviderSettings(): ProviderSettingsState {
       }
     }
 
-    return { activeProvider, providers: merged };
+    return { activeProvider, backendProxyUrl, providers: merged };
   } catch {
     return defaults;
   }
@@ -284,16 +304,23 @@ export function saveProviderSettings(state: ProviderSettingsState): void {
   }
 }
 
-export function isProviderReady(id: ProviderId, cred: ProviderCredential): boolean {
-  if (id === "gemini") return true; // built-in server key on AI Studio; prompted clearly if missing on Cloudflare static
-  if (id === "pollinations") return Boolean(cred.model.trim() || PROVIDER_DEFINITIONS.pollinations.defaultModel);
+export function hasBackendProxy(backendProxyUrl?: string): boolean {
+  return Boolean((backendProxyUrl ?? "").trim());
+}
+
+export function isProviderReady(
+  id: ProviderId,
+  cred: ProviderCredential,
+  backendProxyUrl?: string
+): boolean {
+  // When Backend Proxy URL is configured, every provider works automatically without a user API key
+  if (hasBackendProxy(backendProxyUrl)) return true;
+  if (id === "gemini") return true;
+  if (id === "pollinations") {
+    return Boolean(cred.model.trim() || PROVIDER_DEFINITIONS.pollinations.defaultModel);
+  }
   if (!cred.apiKey.trim()) return false;
-  if (id === "anges" && (!cred.baseUrl.trim() || !cred.model.trim())) {
-    return false;
-  }
-  if (id === "surface" && (!cred.baseUrl.trim() || !cred.model.trim())) {
-    return Boolean(PROVIDER_DEFINITIONS.surface.defaultBaseUrl && PROVIDER_DEFINITIONS.surface.defaultModel);
-  }
+  if (id === "anges" && (!cred.baseUrl.trim() || !cred.model.trim())) return false;
   if (!cred.model.trim()) return false;
   return true;
 }

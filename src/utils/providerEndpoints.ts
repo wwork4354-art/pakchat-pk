@@ -179,3 +179,37 @@ export function normalizeReplicateBaseUrl(
   }
   return `${parsed.origin}${cleanPath}`;
 }
+
+/**
+ * Builds a validated Backend Proxy POST URL for the given provider id,
+ * e.g. https://pakchat-proxy.wwork4354.workers.dev?provider=gemini.
+ */
+export function buildProxyEndpoint(
+  rawProxyBaseUrl: string,
+  proxyProviderId: string,
+  options?: { blockPrivateHosts?: boolean }
+): string {
+  const trimmed = rawProxyBaseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    throw new Error("Backend Proxy URL is empty.");
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed.startsWith("http") ? trimmed : `https://${trimmed}`);
+  } catch {
+    throw new Error("Invalid Backend Proxy URL.");
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Backend Proxy URL must start with https:// or http://.");
+  }
+
+  if (options?.blockPrivateHosts && isPrivateHostname(parsed.hostname)) {
+    throw new Error("Local or private network proxy URLs are not allowed.");
+  }
+
+  const cleanProvider = proxyProviderId.trim().replace(/^\/+|\/+$/g, "");
+  parsed.searchParams.set("provider", cleanProvider);
+  return parsed.toString();
+}

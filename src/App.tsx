@@ -7,13 +7,11 @@ import {
   type DragEvent,
 } from "react";
 import {
-  Moon,
   PanelLeft,
-  Settings,
   SquarePen,
-  Sun,
   UploadCloud,
 } from "lucide-react";
+import { AuthScreen } from "./components/AuthScreen";
 import { BrandMark } from "./components/BrandMark";
 import { ChatComposer } from "./components/ChatComposer";
 import { EmergencyHelplinesModal } from "./components/EmergencyHelplinesModal";
@@ -21,10 +19,11 @@ import { MessageBubble } from "./components/MessageBubble";
 import { ProviderSwitcher } from "./components/ProviderSwitcher";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { ScamCheckerModal } from "./components/ScamCheckerModal";
-import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { UserMenu } from "./components/UserMenu";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { streamChatCompletion, type OutgoingMessage } from "./services/chatApi";
+import { loadActiveSession, logoutUser, type AuthUser } from "./utils/auth";
 import {
   isProviderReady,
   loadProviderSettings,
@@ -128,6 +127,7 @@ function createCompactImagePreview(dataUrl: string, mimeType: string): Promise<s
 }
 
 export default function App() {
+  const [user, setUser] = useState<AuthUser | null>(() => loadActiveSession());
   const [theme, setTheme] = useState<"light" | "dark">(() => loadTheme());
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations());
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -139,12 +139,8 @@ export default function App() {
   const [providerSettings, setProviderSettings] = useState<ProviderSettingsState>(() =>
     loadProviderSettings()
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [scamCheckerOpen, setScamCheckerOpen] = useState(false);
   const [helplinesOpen, setHelplinesOpen] = useState(false);
-  const [settingsInitialProvider, setSettingsInitialProvider] = useState<ProviderId | undefined>(
-    undefined
-  );
 
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -184,10 +180,27 @@ export default function App() {
     saveTheme(theme);
   }, [theme]);
 
-  // Persist conversations to localStorage
+  // Debounce localStorage saves so token streaming never blocks the main thread
   useEffect(() => {
-    saveConversations(conversations);
+    const timer = window.setTimeout(() => {
+      saveConversations(conversationsRef.current);
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [conversations]);
+
+  // Flush latest conversations immediately before page unload/hide
+  useEffect(() => {
+    const flushNow = () => {
+      saveConversations(conversationsRef.current);
+    };
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+      flushNow();
+    };
+  }, []);
 
   useEffect(() => {
     saveSearchEnabled(enableSearch);
@@ -200,16 +213,6 @@ export default function App() {
   useEffect(() => {
     saveProviderSettings(providerSettings);
   }, [providerSettings]);
-
-  const openSettings = useCallback((focusProvider?: ProviderId) => {
-    setSettingsInitialProvider(focusProvider ?? providerSettingsRef.current.activeProvider);
-    setSettingsOpen(true);
-  }, []);
-
-  const handleOpenSettingsForActive = useCallback(() => {
-    setSettingsInitialProvider(providerSettingsRef.current.activeProvider);
-    setSettingsOpen(true);
-  }, []);
 
   const handleSelectProvider = useCallback((id: ProviderId) => {
     setProviderSettings((prev) => ({
@@ -234,6 +237,26 @@ export default function App() {
 
   const handleOpenScamChecker = useCallback(() => {
     setScamCheckerOpen(true);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsStreaming(false);
+    setSpeakingMessageId(null);
+    setActiveId(null);
+    setInput("");
+    setAttachments([]);
+    setUploadError(null);
+    logoutUser();
+    setUser(null);
   }, []);
 
   // Stop speech synthesis on unmount
@@ -491,14 +514,9 @@ export default function App() {
       const activeCred = providerSettings.providers[activeProviderId];
       const activeDef = PROVIDER_DEFINITIONS[activeProviderId];
 
-      // Immediately surface missing-key/config alert without hanging on thinking
-      if (!isProviderReady(activeProviderId, activeCred)) {
-        const missingMsg =
-          activeProviderId === "anges"
-            ? `${activeDef.name} requires an API Key, Base URL, and Model Name. Click Open Settings to finish configuring it.`
-            : activeProviderId === "surface"
-              ? `${activeDef.name} requires a Hugging Face API token (hf_...). Click Open Settings to add your token, or switch to Google Gemini.`
-              : `${activeDef.name} API key is not set yet. Click Open Settings to add your key, or switch to Google Gemini.`;
+      // Immediately surface missing-key/config alert only when neither user key nor proxy URL is set
+      if (!isProviderReady(activeProviderId, activeCred, providerSettings.backendProxyUrl)) {
+        const missingMsg = `${activeDef.name} is temporarily unavailable. Please try again or switch to another AI mode.`;
         updateAssistant((m) => ({
           ...m,
           text: missingMsg,
@@ -523,6 +541,7 @@ export default function App() {
               apiKey: activeCred.apiKey,
               baseUrl: activeCred.baseUrl,
               model: activeCred.model,
+              backendProxyUrl: providerSettings.backendProxyUrl,
             },
           },
           {
@@ -553,9 +572,8 @@ export default function App() {
               if (!accumulated && !errored) {
                 updateAssistant((m) => ({
                   ...m,
-                  text: `No response received from ${activeDef.name}. Please click Retry or check your Settings.`,
+                  text: `No response received from ${activeDef.name}. Please click Retry or switch to another AI mode.`,
                   error: true,
-                  needsSettings: true,
                   providerLabel: activeDef.shortLabel,
                 }));
               }
@@ -796,6 +814,16 @@ export default function App() {
     }
   };
 
+  if (!user) {
+    return (
+      <AuthScreen
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onAuthenticated={(loggedInUser) => setUser(loggedInUser)}
+      />
+    );
+  }
+
   return (
     <div
       className="relative flex h-dvh w-full overflow-hidden bg-slate-50/50 text-slate-900 dark:bg-[#0B120E] dark:text-slate-100"
@@ -824,6 +852,8 @@ export default function App() {
         conversations={conversations}
         activeId={activeId}
         isOpen={sidebarOpen}
+        user={user}
+        onLogout={handleLogout}
         onCloseMobile={handleCloseMobileSidebar}
         onToggleCollapse={handleToggleSidebar}
         onSelect={handleSelectChat}
@@ -860,7 +890,6 @@ export default function App() {
               <ProviderSwitcher
                 settings={providerSettings}
                 onSelectProvider={handleSelectProvider}
-                onOpenSettings={openSettings}
               />
             </div>
           </div>
@@ -890,30 +919,14 @@ export default function App() {
 
             <PWAInstallButton />
 
-            <button
-              type="button"
-              onClick={() => openSettings(providerSettings.activeProvider)}
-              title="Provider API Keys & Settings"
-              aria-label="Open Settings"
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#01411C]/40 hover:bg-emerald-50/50 hover:text-[#01411C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01411C] dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:border-emerald-500/40 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300 sm:px-3"
-            >
-              <Settings className="h-4 w-4 shrink-0" />
-              <span className="hidden whitespace-nowrap md:inline">Settings</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-              aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:border-[#01411C]/40 hover:bg-slate-50 hover:text-[#01411C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01411C] dark:border-white/10 dark:bg-white/5 dark:text-amber-300 dark:hover:border-emerald-500/40 dark:hover:bg-white/10"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
+            <UserMenu
+              user={user}
+              theme={theme}
+              voiceLang={voiceLang}
+              onToggleTheme={handleToggleTheme}
+              onChangeVoiceLang={setVoiceLang}
+              onLogout={handleLogout}
+            />
           </div>
         </header>
 
@@ -946,7 +959,6 @@ export default function App() {
                     onCopy={handleCopyText}
                     onToggleSpeak={handleToggleSpeak}
                     onRegenerate={handleRegenerate}
-                    onOpenSettings={handleOpenSettingsForActive}
                   />
                 );
               })}
@@ -973,15 +985,6 @@ export default function App() {
           onClearUploadError={() => setUploadError(null)}
         />
       </div>
-
-      {/* 9-Provider API Key & Model Settings Modal */}
-      <SettingsModal
-        isOpen={settingsOpen}
-        initialProvider={settingsInitialProvider}
-        settings={providerSettings}
-        onClose={() => setSettingsOpen(false)}
-        onSave={(next) => setProviderSettings(next)}
-      />
 
       {/* Anti-Scam & Phishing SMS/Link Checker Modal */}
       <ScamCheckerModal

@@ -119,7 +119,7 @@ export function SettingsModal({
               AI Provider Settings
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              API keys are saved locally in your browser&apos;s localStorage.
+              All providers work automatically via PakChat_PK Server. Personal keys stay only in your browser.
             </p>
           </div>
           <button
@@ -142,9 +142,18 @@ export function SettingsModal({
             {PROVIDER_ORDER.map((id) => {
               const pDef = PROVIDER_DEFINITIONS[id];
               const pCred = draft.providers[id];
-              const ready = isProviderReady(id, pCred);
+              const ready = isProviderReady(id, pCred, draft.backendProxyUrl);
               const isSelected = selectedTab === id;
               const isActive = draft.activeProvider === id;
+              const badgeText = isActive
+                ? "Active"
+                : pCred.apiKey.trim()
+                  ? "Custom"
+                  : draft.backendProxyUrl.trim()
+                    ? "Server"
+                    : ready
+                      ? "Ready"
+                      : "—";
 
               return (
                 <button
@@ -172,7 +181,7 @@ export function SettingsModal({
                             : "text-slate-400 dark:text-slate-500"
                     }`}
                   >
-                    {isActive ? "Active" : ready ? "Ready" : "—"}
+                    {badgeText}
                   </span>
                 </button>
               );
@@ -209,9 +218,9 @@ export function SettingsModal({
                   className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
                   <span>{def.keyLabel}</span>
-                  {def.optionalKey && (
+                  {!cred.apiKey.trim() && (
                     <span className="font-normal text-[#01411C] dark:text-emerald-400">
-                      Built-in key available
+                      Ready (Server)
                     </span>
                   )}
                 </label>
