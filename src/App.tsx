@@ -158,10 +158,20 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
   const activeIdRef = useRef<string | null>(null);
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  const providerSettingsRef = useRef<ProviderSettingsState>(providerSettings);
 
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    providerSettingsRef.current = providerSettings;
+  }, [providerSettings]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -192,15 +202,38 @@ export default function App() {
   }, [providerSettings]);
 
   const openSettings = useCallback((focusProvider?: ProviderId) => {
-    setSettingsInitialProvider(focusProvider ?? providerSettings.activeProvider);
+    setSettingsInitialProvider(focusProvider ?? providerSettingsRef.current.activeProvider);
     setSettingsOpen(true);
-  }, [providerSettings.activeProvider]);
+  }, []);
+
+  const handleOpenSettingsForActive = useCallback(() => {
+    setSettingsInitialProvider(providerSettingsRef.current.activeProvider);
+    setSettingsOpen(true);
+  }, []);
 
   const handleSelectProvider = useCallback((id: ProviderId) => {
     setProviderSettings((prev) => ({
       ...prev,
       activeProvider: id,
     }));
+  }, []);
+
+  const handleCloseMobileSidebar = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((o) => !o);
+  }, []);
+
+  const handleTriggerUpload = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleOpenScamChecker = useCallback(() => {
+    setScamCheckerOpen(true);
   }, []);
 
   // Stop speech synthesis on unmount
@@ -461,9 +494,11 @@ export default function App() {
       // Immediately surface missing-key/config alert without hanging on thinking
       if (!isProviderReady(activeProviderId, activeCred)) {
         const missingMsg =
-          activeProviderId === "anges" || activeProviderId === "surface"
+          activeProviderId === "anges"
             ? `${activeDef.name} requires an API Key, Base URL, and Model Name. Click Open Settings to finish configuring it.`
-            : `${activeDef.name} API key is not set yet. Click Open Settings to add your key, or switch to Google Gemini.`;
+            : activeProviderId === "surface"
+              ? `${activeDef.name} requires a Hugging Face API token (hf_...). Click Open Settings to add your token, or switch to Google Gemini.`
+              : `${activeDef.name} API key is not set yet. Click Open Settings to add your key, or switch to Google Gemini.`;
         updateAssistant((m) => ({
           ...m,
           text: missingMsg,
@@ -602,7 +637,7 @@ export default function App() {
       let priorMessages: ChatMessage[] = [];
 
       if (targetConvId) {
-        const existing = conversations.find((c) => c.id === targetConvId);
+        const existing = conversationsRef.current.find((c) => c.id === targetConvId);
         if (existing) {
           priorMessages = existing.messages;
           setConversations((prev) =>
@@ -671,12 +706,21 @@ export default function App() {
       setTimeout(() => scrollToBottom(false), 30);
       await dispatchTurn(targetConvId, outgoingHistory, assistantMsg.id, mode);
     },
-    [input, attachments, isStreaming, conversations, stopSpeaking, dispatchTurn, scrollToBottom, providerSettings.activeProvider]
+    [input, attachments, isStreaming, stopSpeaking, dispatchTurn, scrollToBottom, providerSettings.activeProvider]
+  );
+
+  const handleSelectPrompt = useCallback(
+    (prompt: string) => {
+      void sendMessage(prompt);
+    },
+    [sendMessage]
   );
 
   const handleRegenerate = useCallback(async () => {
-    if (isStreaming || !activeConversation) return;
-    const msgs = activeConversation.messages;
+    const convId = activeIdRef.current;
+    const conv = conversationsRef.current.find((c) => c.id === convId);
+    if (isStreaming || !conv) return;
+    const msgs = conv.messages;
     if (msgs.length < 2) return;
     const last = msgs[msgs.length - 1];
     if (last.role !== "assistant") return;
@@ -687,11 +731,10 @@ export default function App() {
 
     // Reset the last assistant message and re-stream
     const newAssistantId = makeId();
-    const convId = activeConversation.id;
 
     setConversations((prev) =>
       prev.map((c) =>
-        c.id === convId
+        c.id === conv.id
           ? {
               ...c,
               updatedAt: Date.now(),
@@ -721,8 +764,8 @@ export default function App() {
     const retryMode: "chat" | "scam_check" = lastUser.text.startsWith("🛡️ **Scam / Fake SMS Check:**")
       ? "scam_check"
       : "chat";
-    await dispatchTurn(convId, outgoing, newAssistantId, retryMode);
-  }, [isStreaming, activeConversation, dispatchTurn]);
+    await dispatchTurn(conv.id, outgoing, newAssistantId, retryMode);
+  }, [isStreaming, dispatchTurn]);
 
   // Global drag-and-drop handlers
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
@@ -781,12 +824,8 @@ export default function App() {
         conversations={conversations}
         activeId={activeId}
         isOpen={sidebarOpen}
-        onCloseMobile={() => {
-          if (typeof window !== "undefined" && window.innerWidth < 1024) {
-            setSidebarOpen(false);
-          }
-        }}
-        onToggleCollapse={() => setSidebarOpen((o) => !o)}
+        onCloseMobile={handleCloseMobileSidebar}
+        onToggleCollapse={handleToggleSidebar}
         onSelect={handleSelectChat}
         onNewChat={handleNewChat}
         onDelete={handleDeleteChat}
@@ -885,12 +924,15 @@ export default function App() {
         >
           {messages.length === 0 ? (
             <WelcomeScreen
-              onSelectPrompt={(prompt) => void sendMessage(prompt)}
-              onTriggerUpload={() => fileInputRef.current?.click()}
-              onOpenScamChecker={() => setScamCheckerOpen(true)}
+              onSelectPrompt={handleSelectPrompt}
+              onTriggerUpload={handleTriggerUpload}
+              onOpenScamChecker={handleOpenScamChecker}
             />
           ) : (
-            <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 px-3.5 py-6 sm:px-6 sm:py-8">
+            <div
+              key={activeId ?? "active-thread"}
+              className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 px-3.5 py-6 sm:px-6 sm:py-8"
+            >
               {messages.map((msg, idx) => {
                 const isLast = idx === messages.length - 1;
                 return (
@@ -901,10 +943,10 @@ export default function App() {
                     isStreaming={isStreaming && isLast && msg.role === "assistant"}
                     isSpeaking={speakingMessageId === msg.id}
                     canRegenerate={isLast && msg.role === "assistant" && !isStreaming}
-                    onCopy={(text) => void handleCopyText(text)}
+                    onCopy={handleCopyText}
                     onToggleSpeak={handleToggleSpeak}
-                    onRegenerate={() => void handleRegenerate()}
-                    onOpenSettings={() => openSettings(providerSettings.activeProvider)}
+                    onRegenerate={handleRegenerate}
+                    onOpenSettings={handleOpenSettingsForActive}
                   />
                 );
               })}
@@ -932,7 +974,7 @@ export default function App() {
         />
       </div>
 
-      {/* 8-Provider API Key & Model Settings Modal */}
+      {/* 9-Provider API Key & Model Settings Modal */}
       <SettingsModal
         isOpen={settingsOpen}
         initialProvider={settingsInitialProvider}

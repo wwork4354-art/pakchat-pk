@@ -4,6 +4,7 @@ export type ProviderId =
   | "openrouter"
   | "siliconflow"
   | "pollinations"
+  | "mistral"
   | "replicate"
   | "anges"
   | "surface";
@@ -41,6 +42,7 @@ export const PROVIDER_ORDER: ProviderId[] = [
   "openrouter",
   "siliconflow",
   "pollinations",
+  "mistral",
   "replicate",
   "anges",
   "surface",
@@ -144,6 +146,25 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     optionalKey: true,
     docsHint: "Works with an empty key (skips Authorization header). Auto-routes https://pollinations.ai to https://gen.pollinations.ai/v1/chat/completions.",
   },
+  mistral: {
+    id: "mistral",
+    name: "Mistral AI",
+    shortLabel: "Mistral",
+    kind: "openai",
+    defaultBaseUrl: "https://mistral.ai",
+    baseUrlEditable: true,
+    defaultModel: "mistral-small-latest",
+    suggestedModels: [
+      "mistral-small-latest",
+      "mistral-medium-latest",
+      "mistral-large-latest",
+      "open-mistral-nemo",
+    ],
+    keyLabel: "Mistral API Key",
+    keyPlaceholder: "Enter your Mistral AI key",
+    description: "Fast multilingual models from Mistral AI with real-time token streaming.",
+    docsHint: "Auto-routes https://mistral.ai to https://api.mistral.ai/v1/chat/completions.",
+  },
   replicate: {
     id: "replicate",
     name: "Replicate AI",
@@ -181,14 +202,19 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
     name: "Surface AI",
     shortLabel: "Surface AI",
     kind: "openai",
-    defaultBaseUrl: "",
+    defaultBaseUrl: "https://huggingface.co",
     baseUrlEditable: true,
-    defaultModel: "",
-    suggestedModels: [],
-    keyLabel: "Surface AI API Key",
-    keyPlaceholder: "Enter your Surface AI key",
-    description: "Connect any OpenAI-compatible Surface AI endpoint and model.",
-    docsHint: "Enter your Surface AI base URL (ending in /v1 or full /chat/completions).",
+    defaultModel: "Qwen/Qwen2.5-72B-Instruct",
+    suggestedModels: [
+      "Qwen/Qwen2.5-72B-Instruct",
+      "meta-llama/Llama-3.3-70B-Instruct",
+      "deepseek-ai/DeepSeek-V3",
+      "mistralai/Mistral-7B-Instruct-v0.3",
+    ],
+    keyLabel: "Surface AI / Hugging Face Token",
+    keyPlaceholder: "hf_...",
+    description: "Pre-configured for Hugging Face Router API tokens (hf_...) with streaming.",
+    docsHint: "Auto-routes https://huggingface.co to https://router.huggingface.co/v1/chat/completions.",
   },
 };
 
@@ -262,8 +288,11 @@ export function isProviderReady(id: ProviderId, cred: ProviderCredential): boole
   if (id === "gemini") return true; // built-in server key on AI Studio; prompted clearly if missing on Cloudflare static
   if (id === "pollinations") return Boolean(cred.model.trim() || PROVIDER_DEFINITIONS.pollinations.defaultModel);
   if (!cred.apiKey.trim()) return false;
-  if ((id === "anges" || id === "surface") && (!cred.baseUrl.trim() || !cred.model.trim())) {
+  if (id === "anges" && (!cred.baseUrl.trim() || !cred.model.trim())) {
     return false;
+  }
+  if (id === "surface" && (!cred.baseUrl.trim() || !cred.model.trim())) {
+    return Boolean(PROVIDER_DEFINITIONS.surface.defaultBaseUrl && PROVIDER_DEFINITIONS.surface.defaultModel);
   }
   if (!cred.model.trim()) return false;
   return true;

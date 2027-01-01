@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 
@@ -41,7 +42,7 @@ const QUICK_PROMPTS: QuickPrompt[] = [
   },
 ];
 
-export function WelcomeScreen({
+export const WelcomeScreen = memo(function WelcomeScreen({
   onSelectPrompt,
   onTriggerUpload,
   onOpenScamChecker,
@@ -133,4 +134,4 @@ export function WelcomeScreen({
       </button>
     </div>
   );
-}
+});

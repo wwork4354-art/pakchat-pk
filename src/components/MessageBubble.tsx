@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
@@ -37,7 +37,7 @@ interface MessageBubbleProps {
   onOpenSettings?: () => void;
 }
 
-function CodeBlock({
+const CodeBlock = memo(function CodeBlock({
   language,
   code,
   isDark,
@@ -100,9 +100,9 @@ function CodeBlock({
       </div>
     </div>
   );
-}
+});
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   message,
   isDark,
   isStreaming = false,
@@ -407,4 +407,14 @@ export function MessageBubble({
       </div>
     </div>
   );
-}
+}, (prev, next) => (
+  prev.message === next.message &&
+  prev.isDark === next.isDark &&
+  prev.isStreaming === next.isStreaming &&
+  prev.isSpeaking === next.isSpeaking &&
+  prev.canRegenerate === next.canRegenerate &&
+  prev.onCopy === next.onCopy &&
+  prev.onToggleSpeak === next.onToggleSpeak &&
+  prev.onRegenerate === next.onRegenerate &&
+  prev.onOpenSettings === next.onOpenSettings
+));

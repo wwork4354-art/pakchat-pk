@@ -15,8 +15,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const TOOL_TIMEOUT_MS = 9_000;
-const UPSTREAM_TIMEOUT_MS = 30_000;
+const TOOL_TIMEOUT_MS = 6_000;
+const UPSTREAM_TIMEOUT_MS = 15_000;
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
@@ -41,6 +41,7 @@ type ProviderId =
   | "openrouter"
   | "siliconflow"
   | "pollinations"
+  | "mistral"
   | "replicate"
   | "anges"
   | "surface";
@@ -51,6 +52,7 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "openrouter",
   "siliconflow",
   "pollinations",
+  "mistral",
   "replicate",
   "anges",
   "surface",
@@ -106,6 +108,11 @@ const PROVIDER_DEFAULTS: Record<
     model: "openai",
     optionalKey: true,
   },
+  mistral: {
+    name: "Mistral AI",
+    baseUrl: "https://api.mistral.ai/v1",
+    model: "mistral-small-latest",
+  },
   replicate: {
     name: "Replicate AI",
     baseUrl: "https://api.replicate.com/v1",
@@ -118,8 +125,8 @@ const PROVIDER_DEFAULTS: Record<
   },
   surface: {
     name: "Surface AI",
-    baseUrl: "",
-    model: "",
+    baseUrl: "https://router.huggingface.co/v1",
+    model: "Qwen/Qwen2.5-72B-Instruct",
   },
 };
 
@@ -337,6 +344,7 @@ function initSse(res: Response) {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
   res.write(": connected\n\n");
 }
@@ -716,7 +724,7 @@ async function handleOpenAiCompatibleProvider(
   }
 
   const controller = new AbortController();
-  const timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  let timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   let upstreamRes: globalThis.Response;
   try {
@@ -735,7 +743,7 @@ async function handleOpenAiCompatibleProvider(
     const isTimeout = (err as { name?: string })?.name === "AbortError";
     res.status(isTimeout ? 504 : 502).json({
       error: isTimeout
-        ? `${defaults.name} timed out after 30s. Check your endpoint URL or try another provider.`
+        ? `${defaults.name} timed out after 15s. Check your endpoint URL or try another provider.`
         : `Could not connect to ${defaults.name} (${err instanceof Error ? err.message : "network error"}).`,
       needsSettings: true,
     });
@@ -817,6 +825,39 @@ async function handleOpenAiCompatibleProvider(
   const decoder = new TextDecoder();
   let buffer = "";
 
+  const processLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("data:")) return false;
+    const payloadStr = trimmed.slice(5).trim();
+    if (payloadStr === "[DONE]") return true;
+    try {
+      const parsed = JSON.parse(payloadStr) as {
+        choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+        error?: { message?: string } | string;
+      };
+      if (parsed.error) {
+        const msg = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
+        sendSseEvent(res, {
+          type: "error",
+          message: `${defaults.name}: ${msg || "Upstream stream error"}`,
+          needsSettings: true,
+        });
+        return true;
+      }
+      const chunk =
+        parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? "";
+      if (chunk) {
+        emittedText = true;
+        clearTimeout(timeoutTimer);
+        timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+        sendSseEvent(res, { type: "delta", text: chunk });
+      }
+    } catch {
+      // ignore partial non-JSON lines
+    }
+    return false;
+  };
+
   try {
     while (true) {
       if (clientClosed) break;
@@ -828,34 +869,18 @@ async function handleOpenAiCompatibleProvider(
       buffer = lines.pop() ?? "";
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith("data:")) continue;
-        const payloadStr = trimmed.slice(5).trim();
-        if (payloadStr === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(payloadStr) as {
-            choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
-            error?: { message?: string } | string;
-          };
-          if (parsed.error) {
-            const msg = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
-            sendSseEvent(res, {
-              type: "error",
-              message: `${defaults.name}: ${msg || "Upstream stream error"}`,
-              needsSettings: true,
-            });
-            return;
+        if (processLine(line)) {
+          if (!clientClosed && !res.writableEnded && emittedText) {
+            sendSseEvent(res, { type: "done" });
           }
-          const chunk =
-            parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? "";
-          if (chunk) {
-            emittedText = true;
-            sendSseEvent(res, { type: "delta", text: chunk });
-          }
-        } catch {
-          // ignore partial non-JSON lines
+          return;
         }
       }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      processLine(buffer);
     }
 
     if (!clientClosed && !res.writableEnded) {
@@ -938,7 +963,7 @@ async function handleReplicateProvider(
     .join("\n\n");
 
   const controller = new AbortController();
-  const timeoutTimer = setTimeout(() => controller.abort(), 35_000);
+  const timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   try {
     let predRes = await fetch(endpoint, {
@@ -946,7 +971,7 @@ async function handleReplicateProvider(
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
-        Prefer: "wait=30",
+        Prefer: "wait=15",
       },
       body: JSON.stringify({
         input: {

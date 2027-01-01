@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   MessageSquare,
   PanelLeftClose,
@@ -23,7 +23,7 @@ interface SidebarProps {
   onClearAll: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   conversations,
   activeId,
   isOpen,
@@ -239,4 +239,4 @@ export function Sidebar({
       </aside>
     </>
   );
-}
+});

@@ -95,6 +95,33 @@ export function normalizeOpenAiEndpoint(
     return `${parsed.origin}${cleanPath || "/openai"}/chat/completions`;
   }
 
+  if (
+    provider === "mistral" &&
+    (host === "mistral.ai" || host === "www.mistral.ai")
+  ) {
+    return "https://api.mistral.ai/v1/chat/completions";
+  }
+  if (
+    provider === "mistral" &&
+    host === "api.mistral.ai" &&
+    !cleanPath.includes("/chat/completions")
+  ) {
+    return "https://api.mistral.ai/v1/chat/completions";
+  }
+
+  if (
+    (host === "huggingface.co" || host === "www.huggingface.co") &&
+    !cleanPath.includes("/chat/completions")
+  ) {
+    return "https://router.huggingface.co/v1/chat/completions";
+  }
+  if (
+    host === "router.huggingface.co" &&
+    !cleanPath.includes("/chat/completions")
+  ) {
+    return `${parsed.origin}${cleanPath || "/v1"}/chat/completions`;
+  }
+
   if (cleanPath.endsWith("/chat/completions")) {
     return `${parsed.origin}${cleanPath}`;
   }

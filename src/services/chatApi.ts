@@ -34,13 +34,14 @@ export interface StreamCallbacks {
 }
 
 export const API_ENDPOINT = "/api/chat";
-const CLIENT_REQUEST_TIMEOUT_MS = 45_000;
+const CLIENT_REQUEST_TIMEOUT_MS = 15_000;
 
 async function readOpenAiSseStream(
   response: Response,
   providerName: string,
   model: string,
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  onActivity?: () => void
 ): Promise<void> {
   const contentType = response.headers.get("content-type") || "";
   if (contentType.includes("application/json") || !response.body) {
@@ -89,6 +90,7 @@ async function readOpenAiSseStream(
         parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? "";
       if (chunk) {
         emittedText = true;
+        onActivity?.();
         callbacks.onDelta(chunk);
       }
     } catch {
@@ -137,7 +139,8 @@ async function callProviderDirectFromBrowser(
     mode?: "chat" | "scam_check";
   },
   callbacks: StreamCallbacks,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onActivity?: () => void
 ): Promise<void> {
   const cfg = payload.providerConfig ?? { provider: "gemini" };
   const providerId: ProviderId = cfg.provider || "gemini";
@@ -223,6 +226,7 @@ async function callProviderDirectFromBrowser(
         const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
         if (text) {
           emitted = true;
+          onActivity?.();
           callbacks.onDelta(text);
         }
       } catch {
@@ -414,7 +418,7 @@ async function callProviderDirectFromBrowser(
       return;
     }
 
-    await readOpenAiSseStream(res, def.name, model, callbacks);
+    await readOpenAiSseStream(res, def.name, model, callbacks, onActivity);
   } catch (err) {
     if ((err as { name?: string })?.name === "AbortError") throw err;
     callbacks.onError(
@@ -437,11 +441,21 @@ export async function streamChatCompletion(
 ): Promise<void> {
   const internalController = new AbortController();
   let timedOut = false;
-
-  const timer = window.setTimeout(() => {
+  let timer = window.setTimeout(() => {
     timedOut = true;
     internalController.abort();
   }, CLIENT_REQUEST_TIMEOUT_MS);
+
+  // Re-arm the 15s AbortController stall watchdog whenever a new token arrives
+  const resetWatchdog = () => {
+    window.clearTimeout(timer);
+    if (!internalController.signal.aborted) {
+      timer = window.setTimeout(() => {
+        timedOut = true;
+        internalController.abort();
+      }, CLIENT_REQUEST_TIMEOUT_MS);
+    }
+  };
 
   const forwardAbort = () => internalController.abort();
   externalSignal?.addEventListener("abort", forwardAbort);
@@ -480,7 +494,12 @@ export async function streamChatCompletion(
       response.status === 405 ||
       contentType.includes("text/html")
     ) {
-      await callProviderDirectFromBrowser(payload, callbacks, internalController.signal);
+      await callProviderDirectFromBrowser(
+        payload,
+        callbacks,
+        internalController.signal,
+        resetWatchdog
+      );
       finishOnce();
       return;
     }
@@ -553,6 +572,7 @@ export async function streamChatCompletion(
           };
 
           if (parsed.type === "delta" && typeof parsed.text === "string") {
+            resetWatchdog();
             callbacks.onDelta(parsed.text);
           } else if (parsed.type === "sources" && Array.isArray(parsed.sources)) {
             callbacks.onSources(parsed.sources);
@@ -606,7 +626,7 @@ export async function streamChatCompletion(
   } catch (err: unknown) {
     if (timedOut) {
       callbacks.onError(
-        "The request timed out before receiving a response. Please check your provider settings or try again.",
+        "Request timed out after 15 seconds. Please check your API key/model in Settings or try a faster provider.",
         { needsSettings: true }
       );
       finishOnce();
