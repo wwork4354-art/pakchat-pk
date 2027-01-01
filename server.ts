@@ -15,8 +15,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const TOOL_TIMEOUT_MS = 6_000;
-const UPSTREAM_TIMEOUT_MS = 12_000;
+const TOOL_TIMEOUT_MS = 15_000;
+const UPSTREAM_TIMEOUT_MS = 45_000;
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",
@@ -743,9 +743,9 @@ async function handleOpenAiCompatibleProvider(
     const isTimeout = (err as { name?: string })?.name === "AbortError";
     res.status(isTimeout ? 504 : 502).json({
       error: isTimeout
-        ? `${defaults.name} timed out after 12s. Check your endpoint URL or try another provider.`
-        : `Could not connect to ${defaults.name} (${err instanceof Error ? err.message : "network error"}).`,
-      needsSettings: true,
+        ? `${defaults.name} timed out after 45s. Please try again or switch to another AI mode.`
+        : `Could not connect to ${defaults.name} right now. Please try again.`,
+      needsSettings: false,
     });
     return;
   }
@@ -1065,6 +1065,19 @@ async function startServer() {
   const app = express();
 
   app.use(express.json({ limit: "32mb" }));
+
+  // Mobile-safe CORS headers for /api/* (Chrome/Safari on Android & iOS)
+  app.use("/api", (req: Request, res: Response, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({

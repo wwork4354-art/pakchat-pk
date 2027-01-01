@@ -309,18 +309,11 @@ export function hasBackendProxy(backendProxyUrl?: string): boolean {
 }
 
 export function isProviderReady(
-  id: ProviderId,
-  cred: ProviderCredential,
-  backendProxyUrl?: string
+  _id: ProviderId,
+  _cred: ProviderCredential,
+  _backendProxyUrl?: string
 ): boolean {
-  // When Backend Proxy URL is configured, every provider works automatically without a user API key
-  if (hasBackendProxy(backendProxyUrl)) return true;
-  if (id === "gemini") return true;
-  if (id === "pollinations") {
-    return Boolean(cred.model.trim() || PROVIDER_DEFINITIONS.pollinations.defaultModel);
-  }
-  if (!cred.apiKey.trim()) return false;
-  if (id === "anges" && (!cred.baseUrl.trim() || !cred.model.trim())) return false;
-  if (!cred.model.trim()) return false;
+  // All 9 AI providers route through the Cloudflare Worker backend endpoint
+  // with secrets stored server-side — no browser localStorage API keys required.
   return true;
 }

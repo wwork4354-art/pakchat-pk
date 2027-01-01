@@ -6,11 +6,7 @@ import {
   PROXY_URL,
   type ProviderId,
 } from "../types/providers";
-import {
-  buildProxyEndpoint,
-  normalizeOpenAiEndpoint,
-  normalizeReplicateBaseUrl,
-} from "../utils/providerEndpoints";
+import { buildProxyEndpoint } from "../utils/providerEndpoints";
 
 export interface OutgoingAttachment {
   kind: "image" | "video";
@@ -41,7 +37,29 @@ export interface StreamCallbacks {
 }
 
 export const API_ENDPOINT = "/api/chat";
-const CLIENT_REQUEST_TIMEOUT_MS = 12_000;
+const CLIENT_REQUEST_TIMEOUT_MS = 45_000;
+
+/**
+ * Mobile-safe CORS fetch options compatible with Chrome/Safari on Android & iOS.
+ * Omits credentials (required for Access-Control-Allow-Origin: *) and avoids
+ * any desktop-only or unnecessary custom headers that break preflight on mobile.
+ */
+function buildMobileSafeFetchInit(
+  bodyPayload: unknown,
+  signal: AbortSignal
+): RequestInit {
+  return {
+    method: "POST",
+    mode: "cors",
+    credentials: "omit",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(bodyPayload),
+    signal,
+  };
+}
 
 async function readOpenAiSseStream(
   response: Response,
@@ -54,21 +72,33 @@ async function readOpenAiSseStream(
   if (contentType.includes("application/json") || !response.body) {
     const data = (await response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      output?: unknown;
+      text?: string;
       error?: { message?: string } | string;
     };
     if (data.error) {
       const msg = typeof data.error === "string" ? data.error : data.error.message;
-      callbacks.onError(`${providerName}: ${msg || "Request failed."}`, { needsSettings: true });
-      return;
-    }
-    const text = data.choices?.[0]?.message?.content ?? "";
-    if (!text) {
       callbacks.onError(
-        `${providerName} returned an empty response for model "${model}".`,
-        { needsSettings: true }
+        msg
+          ? `${providerName} is temporarily unavailable. Please try again or switch to another AI mode.`
+          : `${providerName} could not complete the request. Please try again.`
       );
       return;
     }
+    const replicateText = Array.isArray(data.output)
+      ? data.output.join("")
+      : typeof data.output === "string"
+        ? data.output
+        : "";
+    const text =
+      data.choices?.[0]?.message?.content ?? replicateText ?? data.text ?? "";
+    if (!text) {
+      callbacks.onError(
+        `${providerName} returned an empty response. Please try again or switch to another AI mode.`
+      );
+      return;
+    }
+    onActivity?.();
     callbacks.onDelta(text);
     return;
   }
@@ -89,8 +119,9 @@ async function readOpenAiSseStream(
         error?: { message?: string } | string;
       };
       if (parsed.error) {
-        const msg = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
-        callbacks.onError(`${providerName}: ${msg || "Upstream error."}`, { needsSettings: true });
+        callbacks.onError(
+          `${providerName} encountered a temporary issue. Please try again or switch to another AI mode.`
+        );
         return true;
       }
       const chunk =
@@ -129,310 +160,16 @@ async function readOpenAiSseStream(
 
   if (!emittedText) {
     callbacks.onError(
-      `${providerName} returned no text for model "${model}". Check your model name in Settings.`,
-      { needsSettings: true }
+      `${providerName} returned no response. Please try again or switch to another AI mode.`
     );
   }
 }
 
-/**
- * Direct browser fallback used automatically when PakChat_PK is exported and
- * deployed as a static site (e.g. Cloudflare Pages without an Express /api/chat backend).
- */
-async function callProviderDirectFromBrowser(
-  payload: {
-    messages: OutgoingMessage[];
-    providerConfig?: ProviderRequestOptions;
-    mode?: "chat" | "scam_check";
-  },
-  callbacks: StreamCallbacks,
-  signal: AbortSignal,
-  onActivity?: () => void
-): Promise<void> {
-  const cfg = payload.providerConfig ?? { provider: "gemini" };
-  const providerId: ProviderId = cfg.provider || "gemini";
-  const def = PROVIDER_DEFINITIONS[providerId];
-  const apiKey = cfg.apiKey?.trim() || "";
-  const model = cfg.model?.trim() || def.defaultModel;
-  const rawBaseUrl = cfg.baseUrl?.trim() || def.defaultBaseUrl;
-  const activeInstruction =
-    payload.mode === "scam_check" ? SCAM_CHECKER_INSTRUCTION : SYSTEM_INSTRUCTION;
-
-  if (providerId === "gemini") {
-    if (!apiKey) {
-      callbacks.onError(
-        "Gemini is temporarily busy. Please try again or switch to another AI mode.",
-        { needsSettings: true }
-      );
-      return;
-    }
-
-    const cleanBase = (
-      rawBaseUrl || "https://generativelanguage.googleapis.com"
-    ).replace(/\/+$/, "");
-    const url = `${cleanBase}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-
-    const contents = payload.messages.map((m, idx, arr) => {
-      const isLast = idx === arr.length - 1;
-      const parts: Array<Record<string, unknown>> = [];
-      if (isLast && m.role === "user" && m.attachments?.length) {
-        for (const att of m.attachments) {
-          if (att.data) {
-            parts.push({ inline_data: { mime_type: att.mimeType, data: att.data } });
-          }
-        }
-      }
-      if (m.text.trim()) parts.push({ text: m.text.trim() });
-      return { role: m.role === "assistant" ? "model" : "user", parts };
-    });
-
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: activeInstruction }] },
-        contents,
-      }),
-      signal,
-    });
-
-    if (!res.ok) {
-      let msg = `Google Gemini request failed (${res.status}).`;
-      try {
-        const j = (await res.json()) as { error?: { message?: string } };
-        if (j.error?.message) msg = `Google Gemini: ${j.error.message}`;
-      } catch {
-        // keep fallback
-      }
-      callbacks.onError(msg, { needsSettings: true });
-      return;
-    }
-
-    if (!res.body) {
-      callbacks.onError("Google Gemini returned an empty stream.", { needsSettings: true });
-      return;
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let emitted = false;
-
-    const handleChunkLine = (line: string) => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) return;
-      const dataStr = trimmed.slice(5).trim();
-      if (!dataStr) return;
-      try {
-        const json = JSON.parse(dataStr) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-        if (text) {
-          emitted = true;
-          onActivity?.();
-          callbacks.onDelta(text);
-        }
-      } catch {
-        // ignore partial frame
-      }
-    };
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? "";
-        for (const l of lines) handleChunkLine(l);
-      }
-      buffer += decoder.decode();
-      if (buffer.trim()) handleChunkLine(buffer);
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // ignore
-      }
-    }
-
-    if (!emitted) {
-      callbacks.onError(
-        "Gemini did not return a response. Please try again or switch to another AI mode.",
-        { needsSettings: true }
-      );
-    }
-    return;
+function formatProxyFailureMessage(providerName: string, status: number): string {
+  if (status === 429 || status === 402) {
+    return `${providerName} is temporarily busy due to high demand. Please wait a moment or switch to another AI mode.`;
   }
-
-  if (providerId === "replicate") {
-    if (!apiKey) {
-      callbacks.onError("Replicate is temporarily unavailable. Please switch to another AI mode.", {
-        needsSettings: true,
-      });
-      return;
-    }
-    const baseV1 = normalizeReplicateBaseUrl(rawBaseUrl);
-    const parts = model.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (parts.length !== 2) {
-      callbacks.onError(
-        `Invalid Replicate model "${model}". Use owner/model format (e.g. meta/meta-llama-3-70b-instruct).`,
-        { needsSettings: true }
-      );
-      return;
-    }
-    const url = `${baseV1}/models/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/predictions`;
-    const prompt = payload.messages
-      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.trim()}`)
-      .join("\n\n");
-
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-          Prefer: "wait=30",
-        },
-        body: JSON.stringify({
-          input: {
-            prompt: `${prompt}\n\nAssistant:`,
-            system_prompt: activeInstruction,
-            max_tokens: 1024,
-          },
-        }),
-        signal,
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        callbacks.onError(`Replicate error (${res.status}): ${text.slice(0, 220)}`, {
-          needsSettings: true,
-        });
-        return;
-      }
-      const pred = (await res.json()) as { output?: unknown; error?: string; status?: string };
-      if (pred.status === "failed") {
-        callbacks.onError(`Replicate failed: ${pred.error || "Check model name and token."}`, {
-          needsSettings: true,
-        });
-        return;
-      }
-      const out = Array.isArray(pred.output)
-        ? pred.output.join("")
-        : typeof pred.output === "string"
-          ? pred.output
-          : "";
-      if (!out.trim()) {
-        callbacks.onError("Replicate returned an empty response.", { needsSettings: true });
-        return;
-      }
-      callbacks.onDelta(out);
-    } catch {
-      callbacks.onError(
-        "Replicate blocked by browser CORS on static hosting. Use a Cloudflare Worker proxy or switch to Pollinations, Groq, OpenRouter, or Gemini.",
-        { needsSettings: true }
-      );
-    }
-    return;
-  }
-
-  // OpenAI-compatible providers (Groq, OpenRouter, SiliconFlow, Pollinations, Anges AI, Surface AI)
-  if (providerId !== "pollinations" && !apiKey) {
-    callbacks.onError(`${def.name} is temporarily unavailable. Please try again or switch to another AI mode.`, {
-      needsSettings: true,
-    });
-    return;
-  }
-
-  let endpoint: string;
-  try {
-    endpoint = normalizeOpenAiEndpoint(providerId, rawBaseUrl);
-  } catch (err) {
-    callbacks.onError(err instanceof Error ? err.message : `Invalid Base URL for ${def.name}.`, {
-      needsSettings: true,
-    });
-    return;
-  }
-
-  const formattedMessages: Array<Record<string, unknown>> = [
-    { role: "system", content: activeInstruction },
-  ];
-
-  payload.messages.forEach((m, i) => {
-    const isLast = i === payload.messages.length - 1;
-    const imgs = isLast ? (m.attachments ?? []).filter((a) => a.kind === "image" && a.data) : [];
-    if (m.role === "user" && imgs.length > 0) {
-      const content: Array<Record<string, unknown>> = [
-        { type: "text", text: m.text.trim() || "Analyze the attached image." },
-        ...imgs.map((img) => ({
-          type: "image_url",
-          image_url: { url: `data:${img.mimeType};base64,${img.data}` },
-        })),
-      ];
-      formattedMessages.push({ role: "user", content });
-    } else if (m.text.trim()) {
-      formattedMessages.push({ role: m.role, content: m.text.trim() });
-    }
-  });
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  // Skip Authorization header for Pollinations when API key is blank
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
-  if (providerId === "openrouter") {
-    headers["HTTP-Referer"] = window.location.origin;
-    headers["X-Title"] = "PakChat_PK";
-  }
-
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: formattedMessages,
-        stream: true,
-      }),
-      signal,
-    });
-
-    if (!res.ok) {
-      let msg = `${def.name} error (${res.status}).`;
-      try {
-        const text = await res.text();
-        try {
-          const parsed = JSON.parse(text) as { error?: { message?: string } | string };
-          msg =
-            typeof parsed.error === "string"
-              ? `${def.name}: ${parsed.error}`
-              : parsed.error?.message
-                ? `${def.name}: ${parsed.error.message}`
-                : `${def.name}: ${text.slice(0, 220)}`;
-        } catch {
-          msg = `${def.name}: ${text.slice(0, 220)}`;
-        }
-      } catch {
-        // keep default
-      }
-      callbacks.onError(msg, { needsSettings: true });
-      return;
-    }
-
-    await readOpenAiSseStream(res, def.name, model, callbacks, onActivity);
-  } catch (err) {
-    if ((err as { name?: string })?.name === "AbortError") throw err;
-    callbacks.onError(
-      `Could not reach ${def.name} right now. Please try again or switch to another AI mode.`,
-      { needsSettings: true }
-    );
-  }
+  return `${providerName} is temporarily unavailable. Please try again or switch to another AI mode.`;
 }
 
 function buildGeminiContentsPayload(messages: OutgoingMessage[]) {
@@ -475,10 +212,11 @@ function buildOpenAiMessagesPayload(messages: OutgoingMessage[], systemInstructi
 }
 
 /**
- * Calls the configured Cloudflare Backend Proxy (<proxyUrl>/<provider_id>)
- * without sending any Authorization header or exposing owner API keys.
- * Returns { handled: false } when the default placeholder workers.dev URL
- * fails so the caller can gracefully fall back to the local AI Studio /api/chat route.
+ * Calls the Cloudflare Worker Backend Proxy directly (<proxyUrl>?provider=<provider_id>)
+ * using mobile-safe CORS options and zero client-side API keys or Authorization headers.
+ * Returns { handled: false, fallbackError } for Gemini when the Worker is unavailable so
+ * the caller can try the optional server-side /api/chat route (e.g. in AI Studio preview)
+ * and otherwise display fallbackError without ever requiring localStorage API keys.
  */
 async function callBackendProxy(
   payload: {
@@ -489,7 +227,7 @@ async function callBackendProxy(
   callbacks: StreamCallbacks,
   signal: AbortSignal,
   onActivity?: () => void
-): Promise<{ handled: boolean }> {
+): Promise<{ handled: boolean; fallbackError?: string }> {
   const cfg = payload.providerConfig ?? { provider: "gemini" };
   const providerId: ProviderId = cfg.provider || "gemini";
   const def = PROVIDER_DEFINITIONS[providerId];
@@ -503,10 +241,10 @@ async function callBackendProxy(
   let endpoint: string;
   try {
     endpoint = buildProxyEndpoint(proxyBase, proxyProviderId);
-  } catch (err) {
-    callbacks.onError(err instanceof Error ? err.message : "Invalid server proxy.", {
-      needsSettings: true,
-    });
+  } catch {
+    callbacks.onError(
+      `${def.name} is temporarily unavailable. Please try again or switch to another AI mode.`
+    );
     return { handled: true };
   }
 
@@ -515,6 +253,7 @@ async function callBackendProxy(
       ? {
           provider: "gemini",
           model,
+          system_instruction: { parts: [{ text: activeInstruction }] },
           contents: buildGeminiContentsPayload(payload.messages),
         }
       : {
@@ -526,37 +265,27 @@ async function callBackendProxy(
 
   let res: Response;
   try {
-    res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(bodyPayload),
-      signal,
-    });
+    res = await fetch(endpoint, buildMobileSafeFetchInit(bodyPayload, signal));
   } catch (err) {
     if ((err as { name?: string })?.name === "AbortError") throw err;
-    if (providerId === "gemini") return { handled: false };
-    callbacks.onError(
-      `${def.name} is temporarily busy. Please try again or switch to another AI mode.`
-    );
+    const msg = `${def.name} could not be reached. Please check your internet connection and try again.`;
+    if (providerId === "gemini") return { handled: false, fallbackError: msg };
+    callbacks.onError(msg);
     return { handled: true };
   }
 
   if (!res.ok) {
-    if (providerId === "gemini") return { handled: false };
-    callbacks.onError(
-      `${def.name} could not respond right now. Please try again or switch to another AI mode.`
-    );
+    const msg = formatProxyFailureMessage(def.name, res.status);
+    if (providerId === "gemini") return { handled: false, fallbackError: msg };
+    callbacks.onError(msg);
     return { handled: true };
   }
 
   const contentType = res.headers.get("content-type") || "";
   if (contentType.includes("text/html")) {
-    if (providerId === "gemini") return { handled: false };
-    callbacks.onError(
-      `${def.name} is temporarily unavailable. Please try again or switch to another AI mode.`
-    );
+    const msg = `${def.name} is temporarily unavailable. Please try again or switch to another AI mode.`;
+    if (providerId === "gemini") return { handled: false, fallbackError: msg };
+    callbacks.onError(msg);
     return { handled: true };
   }
 
@@ -608,9 +337,9 @@ async function callBackendProxy(
         }
       }
       if (!emitted) {
-        callbacks.onError("Gemini proxy returned no text. Check your Worker configuration.", {
-          needsSettings: true,
-        });
+        callbacks.onError(
+          "Gemini did not return a response. Please try again or switch to another AI mode."
+        );
       }
       return { handled: true };
     }
@@ -621,16 +350,19 @@ async function callBackendProxy(
       error?: { message?: string } | string;
     };
     if (data.error) {
-      const msg = typeof data.error === "string" ? data.error : data.error.message;
-      callbacks.onError(`Gemini proxy: ${msg || "Request failed."}`, { needsSettings: true });
-      return { handled: true };
+      return {
+        handled: false,
+        fallbackError: "Gemini is temporarily busy. Please try again or switch to another AI mode.",
+      };
     }
     const text =
       data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ??
       data.text ??
       "";
     if (!text) {
-      callbacks.onError("Gemini proxy returned an empty response.", { needsSettings: true });
+      callbacks.onError(
+        "Gemini returned an empty response. Please try again or switch to another AI mode."
+      );
       return { handled: true };
     }
     onActivity?.();
@@ -638,7 +370,7 @@ async function callBackendProxy(
     return { handled: true };
   }
 
-  // OpenAI-compatible SSE stream or JSON reply for all other providers
+  // OpenAI-compatible SSE stream or JSON reply (including Replicate JSON output) for all other providers
   await readOpenAiSseStream(res, def.name, model, callbacks, onActivity);
   return { handled: true };
 }
@@ -661,7 +393,7 @@ export async function streamChatCompletion(
     internalController.abort();
   }, CLIENT_REQUEST_TIMEOUT_MS);
 
-  // Re-arm the 12s AbortController stall watchdog whenever a new token arrives
+  // Re-arm the 45s AbortController stall watchdog whenever a new token arrives
   const resetWatchdog = () => {
     window.clearTimeout(timer);
     if (!internalController.signal.aborted) {
@@ -684,39 +416,42 @@ export async function streamChatCompletion(
   };
 
   try {
-    const userApiKey = payload.providerConfig?.apiKey?.trim() ?? "";
+    // Route ALL 9 AI providers directly through the Cloudflare Worker backend endpoint
+    // without requiring or reading API keys from browser localStorage.
+    const proxyPayload = {
+      ...payload,
+      providerConfig: payload.providerConfig
+        ? {
+            provider: payload.providerConfig.provider,
+            model: payload.providerConfig.model,
+            backendProxyUrl: payload.providerConfig.backendProxyUrl,
+          }
+        : undefined,
+    };
 
-    // If user has NOT entered their own API key, always route automatically
-    // through the hidden PakChat_PK Backend Proxy (no owner API keys exposed).
-    if (!userApiKey) {
-      const proxyResult = await callBackendProxy(
-        payload,
-        callbacks,
-        internalController.signal,
-        resetWatchdog
-      );
-      if (proxyResult.handled) {
-        finishOnce();
-        return;
-      }
-      resetWatchdog();
+    const proxyResult = await callBackendProxy(
+      proxyPayload,
+      callbacks,
+      internalController.signal,
+      resetWatchdog
+    );
+    if (proxyResult.handled) {
+      finishOnce();
+      return;
     }
+    resetWatchdog();
 
+    // Optional server-side /api/chat fallback (active in AI Studio / full-stack preview)
     let response: Response | null = null;
     try {
-      response = await fetch(API_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: internalController.signal,
-      });
+      response = await fetch(
+        API_ENDPOINT,
+        buildMobileSafeFetchInit(proxyPayload, internalController.signal)
+      );
     } catch (fetchErr) {
       if ((fetchErr as { name?: string })?.name === "AbortError") {
         throw fetchErr;
       }
-      // Backend unreachable (e.g. static Cloudflare deployment) -> fall back to direct fetch
       response = null;
     }
 
@@ -727,18 +462,17 @@ export async function streamChatCompletion(
       response.status === 405 ||
       contentType.includes("text/html")
     ) {
-      await callProviderDirectFromBrowser(
-        payload,
-        callbacks,
-        internalController.signal,
-        resetWatchdog
+      callbacks.onError(
+        proxyResult.fallbackError ||
+          "The AI service is temporarily unavailable. Please try again or switch to another AI mode."
       );
       finishOnce();
       return;
     }
 
     if (!response.ok) {
-      let errorMsg = `Request failed (${response.status}). Please try again.`;
+      let errorMsg =
+        proxyResult.fallbackError || `Request failed (${response.status}). Please try again.`;
       let needsSettings = response.status === 401 || response.status === 403;
       try {
         const errJson = (await response.json()) as {

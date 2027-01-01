@@ -538,8 +538,6 @@ export default function App() {
             mode,
             providerConfig: {
               provider: activeProviderId,
-              apiKey: activeCred.apiKey,
-              baseUrl: activeCred.baseUrl,
               model: activeCred.model,
               backendProxyUrl: providerSettings.backendProxyUrl,
             },
