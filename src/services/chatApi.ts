@@ -43,22 +43,35 @@ export interface StreamCallbacks {
 
 export const API_ENDPOINT = "/api/chat";
 const CLIENT_REQUEST_TIMEOUT_MS = 45_000;
-const AUTO_ATTEMPT_TIMEOUT_MS = 8_000;
-const AUTO_WORKER_SCAN_BUDGET_MS = 16_000;
+const RACE_CONNECT_TIMEOUT_MS = 10_000;
+const AUTO_FALLBACK_TIMEOUT_MS = 8_000;
 
-// In-memory smart health tracker so subsequent messages immediately prefer the
-// fastest working provider and skip recently failed/rate-limited ones.
-let lastHealthyProvider: ProviderId | null = null;
+/**
+ * Top 3 ultra-fast providers raced in parallel via Promise.any() in Smart Auto mode.
+ * First valid responder wins immediately and aborts the other two via AbortController.
+ */
+const FAST_RACE_PROVIDERS: ReadonlyArray<{ id: ProviderId; model: string }> = [
+  { id: "groq", model: "llama-3.1-8b-instant" },
+  { id: "gemini", model: "gemini-2.5-flash" },
+  { id: "mistral", model: "mistral-small-latest" },
+];
+
+const FAST_RACE_IDS = new Set<ProviderId>(FAST_RACE_PROVIDERS.map((p) => p.id));
+
+const FALLBACK_PROVIDER_IDS: ProviderId[] = AUTO_ROUTE_ORDER.filter(
+  (id) => !FAST_RACE_IDS.has(id)
+);
+
+// In-memory smart health tracker so subsequent messages immediately skip
+// recently failed/unconfigured/rate-limited providers for instant replies.
 const providerCooldownUntil = new Map<ProviderId, number>();
 
 function markProviderHealthy(providerId: ProviderId) {
-  lastHealthyProvider = providerId;
   providerCooldownUntil.delete(providerId);
 }
 
 function markProviderCooldown(providerId: ProviderId, status?: number) {
   const now = Date.now();
-  // Skip unconfigured/invalid-key/unsupported providers for 10 min so follow-ups stay instant
   const durationMs =
     status === 400 || status === 401 || status === 403
       ? 600_000
@@ -66,46 +79,15 @@ function markProviderCooldown(providerId: ProviderId, status?: number) {
         ? 120_000
         : 45_000;
   providerCooldownUntil.set(providerId, now + durationMs);
-  if (lastHealthyProvider === providerId) {
-    lastHealthyProvider = null;
-  }
+}
+
+function isCoolingDown(providerId: ProviderId): boolean {
+  return (providerCooldownUntil.get(providerId) ?? 0) > Date.now();
 }
 
 function hasMediaAttachments(messages: OutgoingMessage[]): boolean {
   const last = messages[messages.length - 1];
   return Boolean(last?.role === "user" && last.attachments && last.attachments.length > 0);
-}
-
-function buildAutoCandidateOrder(messages: OutgoingMessage[]): ProviderId[] {
-  const baseOrder: ProviderId[] = hasMediaAttachments(messages)
-    ? ["gemini", ...AUTO_ROUTE_ORDER.filter((p) => p !== "gemini")]
-    : [...AUTO_ROUTE_ORDER];
-
-  const now = Date.now();
-  const healthy: ProviderId[] = [];
-  const cooling: ProviderId[] = [];
-
-  for (const id of baseOrder) {
-    const until = providerCooldownUntil.get(id) ?? 0;
-    if (until > now) {
-      cooling.push(id);
-    } else {
-      healthy.push(id);
-    }
-  }
-
-  // Promote the last working provider to the front for instant replies (unless media requires Gemini first)
-  if (lastHealthyProvider && !hasMediaAttachments(messages)) {
-    const idx = healthy.indexOf(lastHealthyProvider);
-    if (idx > 0) {
-      healthy.splice(idx, 1);
-      healthy.unshift(lastHealthyProvider);
-    }
-  }
-
-  // Only return healthy providers first; include cooling providers only when none are healthy
-  // so subsequent messages skip dead/unconfigured providers immediately without latency.
-  return healthy.length > 0 ? healthy : cooling;
 }
 
 /**
@@ -170,11 +152,31 @@ function buildOpenAiMessagesPayload(messages: OutgoingMessage[], systemInstructi
   return formatted;
 }
 
-interface ProxyAttemptResult {
-  ok: boolean;
-  emitted: boolean;
-  status?: number;
-  errorMessage?: string;
+function buildProxyRequestBody(
+  providerId: ProviderId,
+  model: string,
+  payload: { messages: OutgoingMessage[]; mode?: "chat" | "scam_check" }
+) {
+  const proxyProviderId = getProxyProviderId(providerId);
+  const activeInstruction =
+    payload.mode === "scam_check" ? SCAM_CHECKER_INSTRUCTION : SYSTEM_INSTRUCTION;
+
+  if (providerId === "gemini") {
+    return {
+      provider: "gemini",
+      model,
+      system_instruction: { parts: [{ text: activeInstruction }] },
+      contents: buildGeminiContentsPayload(payload.messages),
+      stream: true,
+    };
+  }
+
+  return {
+    provider: proxyProviderId,
+    model,
+    messages: buildOpenAiMessagesPayload(payload.messages, activeInstruction),
+    stream: true,
+  };
 }
 
 function formatFriendlyBusyMessage(providerName: string, status?: number): string {
@@ -349,156 +351,278 @@ async function readGeminiProxyResponse(
   }
 }
 
+interface ProxyAttemptResult {
+  ok: boolean;
+  emitted: boolean;
+  status?: number;
+  errorMessage?: string;
+}
+
 /**
- * Attempts a single provider directly through the Cloudflare Worker backend endpoint
- * with zero client-side API keys and mobile-safe CORS options.
+ * Starts a fetch against one Cloudflare Worker provider with its own AbortController.
+ * Resolves with `{ providerId, response, controller, cleanup }` as soon as valid HTTP
+ * response headers arrive so Promise.any() can pick the fastest winner and immediately
+ * abort the slower competitors.
  */
-async function attemptCloudflareProvider(
+async function openCloudflareStream(
   providerId: ProviderId,
-  payload: {
-    messages: OutgoingMessage[];
-    mode?: "chat" | "scam_check";
-  },
   model: string,
+  payload: { messages: OutgoingMessage[]; mode?: "chat" | "scam_check" },
   proxyBase: string,
   parentSignal: AbortSignal,
-  timeoutMs: number,
+  connectTimeoutMs: number
+): Promise<{
+  providerId: ProviderId;
+  response: Response;
+  controller: AbortController;
+  clearConnectTimer: () => void;
+  detachParentAbort: () => void;
+}> {
+  const def = PROVIDER_DEFINITIONS[providerId];
+  const endpoint = buildProxyEndpoint(proxyBase, getProxyProviderId(providerId));
+  const bodyPayload = buildProxyRequestBody(providerId, model, payload);
+
+  const controller = new AbortController();
+  const connectTimer = window.setTimeout(() => controller.abort(), connectTimeoutMs);
+
+  const onParentAbort = () => controller.abort();
+  if (parentSignal.aborted) {
+    window.clearTimeout(connectTimer);
+    throw new DOMException("Aborted", "AbortError");
+  }
+  parentSignal.addEventListener("abort", onParentAbort);
+
+  const cleanup = () => {
+    window.clearTimeout(connectTimer);
+    parentSignal.removeEventListener("abort", onParentAbort);
+  };
+
+  try {
+    const response = await fetch(
+      endpoint,
+      buildMobileSafeFetchInit(bodyPayload, controller.signal)
+    );
+
+    if (!response.ok) {
+      cleanup();
+      markProviderCooldown(providerId, response.status);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore
+      }
+      throw new Error(formatFriendlyBusyMessage(def.name, response.status));
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("text/html")) {
+      cleanup();
+      markProviderCooldown(providerId);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore
+      }
+      throw new Error(formatFriendlyBusyMessage(def.name));
+    }
+
+    // Headers arrived cleanly — clear short connect timer and let streaming use the 45s watchdog
+    window.clearTimeout(connectTimer);
+    return {
+      providerId,
+      response,
+      controller,
+      clearConnectTimer: () => window.clearTimeout(connectTimer),
+      detachParentAbort: () => parentSignal.removeEventListener("abort", onParentAbort),
+    };
+  } catch (err) {
+    cleanup();
+    if (!parentSignal.aborted) {
+      markProviderCooldown(providerId);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Streams tokens from a winning Cloudflare Worker response straight into the UI
+ * for near-instant typewriter output.
+ */
+async function consumeCloudflareWinner(
+  winner: {
+    providerId: ProviderId;
+    response: Response;
+    controller: AbortController;
+    detachParentAbort: () => void;
+  },
   onFirstDelta: (providerId: ProviderId) => void,
   onDelta: (chunk: string) => void,
-  onParentActivity: () => void
+  onActivity: () => void
 ): Promise<ProxyAttemptResult> {
-  const def = PROVIDER_DEFINITIONS[providerId];
-  const proxyProviderId = getProxyProviderId(providerId);
-  const activeInstruction =
-    payload.mode === "scam_check" ? SCAM_CHECKER_INSTRUCTION : SYSTEM_INSTRUCTION;
-
-  let endpoint: string;
-  try {
-    endpoint = buildProxyEndpoint(proxyBase, proxyProviderId);
-  } catch {
-    return {
-      ok: false,
-      emitted: false,
-      errorMessage: formatFriendlyBusyMessage(def.name),
-    };
-  }
-
-  const bodyPayload =
-    providerId === "gemini"
-      ? {
-          provider: "gemini",
-          model,
-          system_instruction: { parts: [{ text: activeInstruction }] },
-          contents: buildGeminiContentsPayload(payload.messages),
-        }
-      : {
-          provider: proxyProviderId,
-          model,
-          messages: buildOpenAiMessagesPayload(payload.messages, activeInstruction),
-          stream: true,
-        };
-
-  const attemptController = new AbortController();
-  let attemptTimedOut = false;
-  let attemptTimer = window.setTimeout(() => {
-    attemptTimedOut = true;
-    attemptController.abort();
-  }, timeoutMs);
-
-  const forwardParentAbort = () => attemptController.abort();
-  if (parentSignal.aborted) {
-    window.clearTimeout(attemptTimer);
-    return { ok: false, emitted: false };
-  }
-  parentSignal.addEventListener("abort", forwardParentAbort);
-
+  const def = PROVIDER_DEFINITIONS[winner.providerId];
   let emittedAny = false;
-  const resetAttemptTimer = () => {
-    window.clearTimeout(attemptTimer);
-    if (!attemptController.signal.aborted) {
-      // Once streaming starts, always allow the full 45s per stall window
-      attemptTimer = window.setTimeout(() => {
-        attemptTimedOut = true;
-        attemptController.abort();
-      }, CLIENT_REQUEST_TIMEOUT_MS);
-    }
-    onParentActivity();
-  };
 
   const handleEmit = (chunk: string) => {
     if (!emittedAny) {
       emittedAny = true;
-      onFirstDelta(providerId);
-      markProviderHealthy(providerId);
+      markProviderHealthy(winner.providerId);
+      onFirstDelta(winner.providerId);
     }
     onDelta(chunk);
   };
 
   try {
-    const res = await fetch(
-      endpoint,
-      buildMobileSafeFetchInit(bodyPayload, attemptController.signal)
-    );
-
-    if (!res.ok) {
-      markProviderCooldown(providerId, res.status);
-      return {
-        ok: false,
-        emitted: false,
-        status: res.status,
-        errorMessage: formatFriendlyBusyMessage(def.name, res.status),
-      };
-    }
-
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("text/html")) {
-      markProviderCooldown(providerId);
-      return {
-        ok: false,
-        emitted: false,
-        errorMessage: formatFriendlyBusyMessage(def.name),
-      };
-    }
-
-    // Response headers arrived cleanly — give streaming reads the full 45s watchdog
-    resetAttemptTimer();
-
     const parsed =
-      providerId === "gemini"
-        ? await readGeminiProxyResponse(res, handleEmit, resetAttemptTimer)
-        : await readOpenAiResponse(res, handleEmit, resetAttemptTimer);
+      winner.providerId === "gemini"
+        ? await readGeminiProxyResponse(winner.response, handleEmit, onActivity)
+        : await readOpenAiResponse(winner.response, handleEmit, onActivity);
 
     if (parsed.emitted) {
-      markProviderHealthy(providerId);
+      markProviderHealthy(winner.providerId);
       return { ok: true, emitted: true };
     }
 
-    markProviderCooldown(providerId);
+    markProviderCooldown(winner.providerId);
     return {
       ok: false,
       emitted: false,
       errorMessage: formatFriendlyBusyMessage(def.name),
     };
-  } catch (err) {
-    if (parentSignal.aborted) {
-      throw err;
+  } catch {
+    if (!emittedAny) {
+      markProviderCooldown(winner.providerId);
     }
-    markProviderCooldown(providerId, attemptTimedOut ? 504 : undefined);
     return {
       ok: false,
       emitted: emittedAny,
-      status: attemptTimedOut ? 504 : undefined,
       errorMessage: formatFriendlyBusyMessage(def.name),
     };
   } finally {
-    window.clearTimeout(attemptTimer);
-    parentSignal.removeEventListener("abort", forwardParentAbort);
+    winner.detachParentAbort();
+  }
+}
+
+/**
+ * Races the top 3 fastest providers simultaneously via Promise.any()
+ * (Groq llama-3.1-8b-instant, Gemini gemini-2.5-flash, Mistral mistral-small-latest).
+ * Immediately aborts the losing requests via AbortController as soon as the fastest wins.
+ */
+async function raceTopThreeProviders(
+  payload: { messages: OutgoingMessage[]; mode?: "chat" | "scam_check" },
+  proxyBase: string,
+  parentSignal: AbortSignal,
+  onFirstDelta: (providerId: ProviderId) => void,
+  onDelta: (chunk: string) => void,
+  onActivity: () => void
+): Promise<ProxyAttemptResult> {
+  // Media attachments require Gemini's multimodal support
+  const racePool = hasMediaAttachments(payload.messages)
+    ? [{ id: "gemini" as ProviderId, model: "gemini-2.5-flash" }]
+    : FAST_RACE_PROVIDERS.filter((entry) => !isCoolingDown(entry.id));
+
+  if (racePool.length === 0) {
+    return { ok: false, emitted: false };
+  }
+
+  const controllers = new Map<ProviderId, AbortController>();
+
+  const attempts = racePool.map(async (entry) => {
+    const opened = await openCloudflareStream(
+      entry.id,
+      entry.model,
+      payload,
+      proxyBase,
+      parentSignal,
+      RACE_CONNECT_TIMEOUT_MS
+    );
+    controllers.set(entry.id, opened.controller);
+    return opened;
+  });
+
+  // Immediately abort all losing controllers when Promise.any() resolves with the fastest winner
+  const abortOthers = (winnerId: ProviderId) => {
+    for (const [id, ctrl] of controllers.entries()) {
+      if (id !== winnerId) {
+        try {
+          ctrl.abort();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  let winner: Awaited<ReturnType<typeof openCloudflareStream>>;
+  try {
+    winner = await Promise.any(attempts);
+  } catch {
+    return { ok: false, emitted: false };
+  }
+
+  // Cancel slower sibling requests right away (also catches late-resolving promises below)
+  abortOthers(winner.providerId);
+  for (const p of attempts) {
+    p.then((late) => {
+      if (late.providerId !== winner.providerId) {
+        late.detachParentAbort();
+        try {
+          late.controller.abort();
+          void late.response.body?.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    }).catch(() => {
+      // already handled
+    });
+  }
+
+  onActivity();
+  return consumeCloudflareWinner(winner, onFirstDelta, onDelta, onActivity);
+}
+
+/**
+ * Attempts a single Cloudflare Worker provider sequentially (used for the 6 fallback
+ * providers after the top-3 race fails, or when a user manually selects one mode).
+ */
+async function attemptSingleCloudflareProvider(
+  providerId: ProviderId,
+  model: string,
+  payload: { messages: OutgoingMessage[]; mode?: "chat" | "scam_check" },
+  proxyBase: string,
+  parentSignal: AbortSignal,
+  timeoutMs: number,
+  onFirstDelta: (providerId: ProviderId) => void,
+  onDelta: (chunk: string) => void,
+  onActivity: () => void
+): Promise<ProxyAttemptResult> {
+  const def = PROVIDER_DEFINITIONS[providerId];
+  try {
+    const opened = await openCloudflareStream(
+      providerId,
+      model,
+      payload,
+      proxyBase,
+      parentSignal,
+      timeoutMs
+    );
+    onActivity();
+    return consumeCloudflareWinner(opened, onFirstDelta, onDelta, onActivity);
+  } catch (err) {
+    if (parentSignal.aborted) throw err;
+    return {
+      ok: false,
+      emitted: false,
+      errorMessage:
+        err instanceof Error && err.message
+          ? err.message
+          : formatFriendlyBusyMessage(def.name),
+    };
   }
 }
 
 /**
  * Optional server-side /api/chat fallback (active in AI Studio / full-stack preview).
- * Returns { handled: true, emitted } if /api/chat responded (not 404/HTML).
  */
 async function tryLocalServerFallback(
   payload: {
@@ -580,9 +704,7 @@ async function tryLocalServerFallback(
           callbacks.onDelta(parsed.text);
         } else if (parsed.type === "sources" && Array.isArray(parsed.sources)) {
           callbacks.onSources(parsed.sources);
-        } else if (parsed.type === "error") {
-          return true;
-        } else if (parsed.type === "done") {
+        } else if (parsed.type === "error" || parsed.type === "done") {
           return true;
         }
       } catch {
@@ -669,62 +791,74 @@ export async function streamChatCompletion(
       return cfg?.modelsByProvider?.[id]?.trim() || PROVIDER_DEFINITIONS[id].defaultModel;
     };
 
-    // Build candidate list:
-    // - "auto" tries all healthy Cloudflare-configured providers seamlessly in a fast fallback chain.
-    // - manual mode tries the chosen provider with a full 45s timeout.
-    const candidates: ProviderId[] =
-      routingMode === "auto"
-        ? buildAutoCandidateOrder(payload.messages)
-        : [selectedProvider];
+    const onFirstDelta = (usedId: ProviderId) => callbacks.onProviderUsed?.(usedId);
+    const onDelta = (chunk: string) => callbacks.onDelta(chunk);
 
-    const startedAt = Date.now();
-    let lastErrorMessage = "";
-
-    for (let i = 0; i < candidates.length; i++) {
-      if (internalController.signal.aborted) break;
-
-      const candidateId = candidates[i];
-      const isLast = i === candidates.length - 1;
-      const elapsedMs = Date.now() - startedAt;
-
-      // In Smart Auto, keep total Worker scan responsive on slow mobile networks
-      // so the working server fallback always gets a full 45s window.
-      if (routingMode === "auto" && i > 0 && elapsedMs >= AUTO_WORKER_SCAN_BUDGET_MS) {
-        break;
-      }
-
-      const remainingMs = Math.max(4_000, CLIENT_REQUEST_TIMEOUT_MS - elapsedMs);
-      const attemptTimeoutMs =
-        routingMode === "auto" && !isLast
-          ? Math.min(AUTO_ATTEMPT_TIMEOUT_MS, remainingMs)
-          : remainingMs;
-
-      const result = await attemptCloudflareProvider(
-        candidateId,
+    if (routingMode === "auto") {
+      // Step 1: Parallel-race the top 3 ultra-fast providers via Promise.any()
+      const raceResult = await raceTopThreeProviders(
         { messages: payload.messages, mode: payload.mode },
-        getModelFor(candidateId),
         proxyBase,
         internalController.signal,
-        attemptTimeoutMs,
-        (usedId) => callbacks.onProviderUsed?.(usedId),
-        (chunk) => callbacks.onDelta(chunk),
+        onFirstDelta,
+        onDelta,
         resetWatchdog
       );
-
-      // Success OR partial text already streamed — finish cleanly without switching mid-reply
-      if (result.ok || result.emitted) {
+      if (raceResult.ok || raceResult.emitted) {
         finishOnce();
         return;
       }
 
-      if (result.errorMessage) {
-        lastErrorMessage = result.errorMessage;
+      // Step 2: Only if all top 3 failed, fall back silently across the remaining 6 providers
+      const remainingHealthy = FALLBACK_PROVIDER_IDS.filter((id) => !isCoolingDown(id));
+      for (const fallbackId of remainingHealthy) {
+        if (internalController.signal.aborted) break;
+        const fbResult = await attemptSingleCloudflareProvider(
+          fallbackId,
+          getModelFor(fallbackId),
+          { messages: payload.messages, mode: payload.mode },
+          proxyBase,
+          internalController.signal,
+          AUTO_FALLBACK_TIMEOUT_MS,
+          onFirstDelta,
+          onDelta,
+          resetWatchdog
+        );
+        if (fbResult.ok || fbResult.emitted) {
+          finishOnce();
+          return;
+        }
+      }
+    } else {
+      // Manual single-provider mode with full 45s timeout
+      const manualResult = await attemptSingleCloudflareProvider(
+        selectedProvider,
+        getModelFor(selectedProvider),
+        { messages: payload.messages, mode: payload.mode },
+        proxyBase,
+        internalController.signal,
+        CLIENT_REQUEST_TIMEOUT_MS,
+        onFirstDelta,
+        onDelta,
+        resetWatchdog
+      );
+      if (manualResult.ok || manualResult.emitted) {
+        finishOnce();
+        return;
+      }
+      if (selectedProvider !== "gemini") {
+        callbacks.onError(
+          manualResult.errorMessage ||
+            "This AI mode is temporarily unavailable. Please try PakChat Smart Auto."
+        );
+        finishOnce();
+        return;
       }
     }
 
-    // If Cloudflare Worker returned no usable reply (e.g. Worker keys not yet active or unreachable),
-    // seamlessly try the server-side /api/chat route with a fresh 45s watchdog window.
-    if (!internalController.signal.aborted && (routingMode === "auto" || selectedProvider === "gemini")) {
+    // Step 3: If Cloudflare Worker returned no usable reply (e.g. in AI Studio preview),
+    // seamlessly try the server-side /api/chat Gemini route with a fresh 45s watchdog.
+    if (!internalController.signal.aborted) {
       resetWatchdog();
       const serverFallback = await tryLocalServerFallback(
         {
@@ -762,9 +896,7 @@ export async function streamChatCompletion(
     }
 
     callbacks.onError(
-      routingMode === "auto"
-        ? "All AI servers are temporarily busy right now. Please tap Retry in a moment."
-        : lastErrorMessage || "This AI mode is temporarily unavailable. Please try PakChat Smart Auto."
+      "All AI servers are temporarily busy right now. Please tap Retry in a moment."
     );
     finishOnce();
   } catch (err: unknown) {
