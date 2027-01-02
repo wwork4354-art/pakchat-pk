@@ -9,6 +9,8 @@ export type ProviderId =
   | "anges"
   | "surface";
 
+export type RoutingMode = "auto" | ProviderId;
+
 export interface ProviderCredential {
   apiKey: string;
   baseUrl: string;
@@ -17,6 +19,7 @@ export interface ProviderCredential {
 
 export interface ProviderSettingsState {
   activeProvider: ProviderId;
+  routingMode: RoutingMode;
   backendProxyUrl: string;
   providers: Record<ProviderId, ProviderCredential>;
 }
@@ -56,6 +59,22 @@ export const PROVIDER_ORDER: ProviderId[] = [
   "replicate",
   "anges",
   "surface",
+];
+
+/**
+ * Default fast fallback chain used by PakChat Smart Auto across all 9
+ * Cloudflare-configured providers (fastest/most reliable first).
+ */
+export const AUTO_ROUTE_ORDER: ProviderId[] = [
+  "groq",
+  "gemini",
+  "openrouter",
+  "siliconflow",
+  "mistral",
+  "pollinations",
+  "surface",
+  "anges",
+  "replicate",
 ];
 
 export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
@@ -235,7 +254,7 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
   },
 };
 
-const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v3";
+const PROVIDERS_STORAGE_KEY = "pakchat_pk_providers_v4";
 
 export function getDefaultProviderSettings(): ProviderSettingsState {
   const providers = {} as Record<ProviderId, ProviderCredential>;
@@ -249,6 +268,7 @@ export function getDefaultProviderSettings(): ProviderSettingsState {
   }
   return {
     activeProvider: "gemini",
+    routingMode: "auto",
     backendProxyUrl: DEFAULT_BACKEND_PROXY_URL,
     providers,
   };
@@ -259,6 +279,7 @@ export function loadProviderSettings(): ProviderSettingsState {
   try {
     const raw =
       window.localStorage.getItem(PROVIDERS_STORAGE_KEY) ??
+      window.localStorage.getItem("pakchat_pk_providers_v3") ??
       window.localStorage.getItem("pakchat_pk_providers_v2") ??
       window.localStorage.getItem("pakchat_pk_providers_v1");
     if (!raw) return defaults;
@@ -268,6 +289,14 @@ export function loadProviderSettings(): ProviderSettingsState {
         ? parsed.activeProvider
         : "gemini";
 
+    const hasV4 = Boolean(window.localStorage.getItem(PROVIDERS_STORAGE_KEY));
+    const routingMode: RoutingMode =
+      hasV4 &&
+      (parsed.routingMode === "auto" ||
+        (parsed.routingMode && PROVIDER_ORDER.includes(parsed.routingMode)))
+        ? parsed.routingMode
+        : "auto";
+
     const backendProxyUrl = PROXY_URL;
 
     const merged = { ...defaults.providers };
@@ -276,7 +305,7 @@ export function loadProviderSettings(): ProviderSettingsState {
         const entry = parsed.providers[id];
         if (entry && typeof entry === "object") {
           merged[id] = {
-            apiKey: typeof entry.apiKey === "string" ? entry.apiKey : "",
+            apiKey: "",
             baseUrl:
               typeof entry.baseUrl === "string" && entry.baseUrl.trim()
                 ? entry.baseUrl
@@ -290,7 +319,7 @@ export function loadProviderSettings(): ProviderSettingsState {
       }
     }
 
-    return { activeProvider, backendProxyUrl, providers: merged };
+    return { activeProvider, routingMode, backendProxyUrl, providers: merged };
   } catch {
     return defaults;
   }

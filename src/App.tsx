@@ -25,12 +25,13 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { streamChatCompletion, type OutgoingMessage } from "./services/chatApi";
 import { loadActiveSession, logoutUser, type AuthUser } from "./utils/auth";
 import {
-  isProviderReady,
   loadProviderSettings,
   PROVIDER_DEFINITIONS,
+  PROVIDER_ORDER,
   saveProviderSettings,
   type ProviderId,
   type ProviderSettingsState,
+  type RoutingMode,
 } from "./types/providers";
 import type {
   Attachment,
@@ -214,10 +215,11 @@ export default function App() {
     saveProviderSettings(providerSettings);
   }, [providerSettings]);
 
-  const handleSelectProvider = useCallback((id: ProviderId) => {
+  const handleSelectMode = useCallback((mode: RoutingMode) => {
     setProviderSettings((prev) => ({
       ...prev,
-      activeProvider: id,
+      routingMode: mode,
+      activeProvider: mode === "auto" ? prev.activeProvider : mode,
     }));
   }, []);
 
@@ -510,23 +512,17 @@ export default function App() {
         );
       };
 
-      const activeProviderId = providerSettings.activeProvider;
+      const routingMode: RoutingMode = providerSettings.routingMode ?? "auto";
+      const activeProviderId: ProviderId =
+        routingMode === "auto" ? "gemini" : routingMode;
       const activeCred = providerSettings.providers[activeProviderId];
       const activeDef = PROVIDER_DEFINITIONS[activeProviderId];
+      const modeLabel = routingMode === "auto" ? "Smart Auto" : activeDef.shortLabel;
 
-      // Immediately surface missing-key/config alert only when neither user key nor proxy URL is set
-      if (!isProviderReady(activeProviderId, activeCred, providerSettings.backendProxyUrl)) {
-        const missingMsg = `${activeDef.name} is temporarily unavailable. Please try again or switch to another AI mode.`;
-        updateAssistant((m) => ({
-          ...m,
-          text: missingMsg,
-          error: true,
-          needsSettings: true,
-          providerLabel: activeDef.shortLabel,
-        }));
-        setIsStreaming(false);
-        abortRef.current = null;
-        return;
+      const modelsByProvider: Partial<Record<ProviderId, string>> = {};
+      for (const pid of PROVIDER_ORDER) {
+        const m = providerSettings.providers[pid]?.model?.trim();
+        if (m) modelsByProvider[pid] = m;
       }
 
       try {
@@ -538,7 +534,9 @@ export default function App() {
             mode,
             providerConfig: {
               provider: activeProviderId,
+              routingMode,
               model: activeCred.model,
+              modelsByProvider,
               backendProxyUrl: providerSettings.backendProxyUrl,
             },
           },
@@ -550,7 +548,7 @@ export default function App() {
                 text: accumulated,
                 error: false,
                 needsSettings: false,
-                providerLabel: activeDef.shortLabel,
+                providerLabel: modeLabel,
               }));
             },
             onSources: (sources: SourceCitation[]) => {
@@ -563,16 +561,16 @@ export default function App() {
                 text: accumulated ? `${accumulated}\n\n*Error: ${message}*` : message,
                 error: !accumulated,
                 needsSettings: Boolean(opts?.needsSettings),
-                providerLabel: activeDef.shortLabel,
+                providerLabel: modeLabel,
               }));
             },
             onDone: () => {
               if (!accumulated && !errored) {
                 updateAssistant((m) => ({
                   ...m,
-                  text: `No response received from ${activeDef.name}. Please click Retry or switch to another AI mode.`,
+                  text: "No response received right now. Please tap Retry in a moment.",
                   error: true,
-                  providerLabel: activeDef.shortLabel,
+                  providerLabel: modeLabel,
                 }));
               }
               setIsStreaming(false);
@@ -595,7 +593,7 @@ export default function App() {
           ...m,
           text: accumulated ? `${accumulated}\n\n*${msg}*` : msg,
           error: !accumulated,
-          providerLabel: activeDef.shortLabel,
+          providerLabel: modeLabel,
         }));
       } finally {
         setIsStreaming(false);
@@ -641,12 +639,16 @@ export default function App() {
         attachments: storedMeta.length > 0 ? storedMeta : undefined,
       };
 
+      const currentMode: RoutingMode = providerSettings.routingMode ?? "auto";
       const assistantMsg: ChatMessage = {
         id: makeId(),
         role: "assistant",
         text: "",
         createdAt: Date.now(),
-        providerLabel: PROVIDER_DEFINITIONS[providerSettings.activeProvider].shortLabel,
+        providerLabel:
+          currentMode === "auto"
+            ? "Smart Auto"
+            : PROVIDER_DEFINITIONS[currentMode].shortLabel,
       };
 
       let targetConvId = activeIdRef.current;
@@ -722,7 +724,7 @@ export default function App() {
       setTimeout(() => scrollToBottom(false), 30);
       await dispatchTurn(targetConvId, outgoingHistory, assistantMsg.id, mode);
     },
-    [input, attachments, isStreaming, stopSpeaking, dispatchTurn, scrollToBottom, providerSettings.activeProvider]
+    [input, attachments, isStreaming, stopSpeaking, dispatchTurn, scrollToBottom, providerSettings.routingMode]
   );
 
   const handleSelectPrompt = useCallback(
@@ -887,7 +889,7 @@ export default function App() {
               </span>
               <ProviderSwitcher
                 settings={providerSettings}
-                onSelectProvider={handleSelectProvider}
+                onSelectMode={handleSelectMode}
               />
             </div>
           </div>
